@@ -85,3 +85,4 @@ This project is a static HTML/CSS/JavaScript site; `server.mjs` is only for loca
 - Class attendance and polls are not included. Services not yet implemented remain inactive even when their menus are shown.
 - The Academy’s client-side scores and progress are learning aids, not secure formal examinations or a basis for certificates or official records.
 - No live Supabase project is configured in this checkout. Complete the setup above and test real roles, email delivery, RLS and Edge Functions in an authorized project before collecting real student information.
+
