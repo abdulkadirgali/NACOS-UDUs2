@@ -16,3 +16,6 @@ pnpm-debug.log*
 
 # local Supabase state
 supabase/.temp
+
+# Contains the first administrator's personal identity details; keep local
+/supabase/bootstrap_super_admin.sql

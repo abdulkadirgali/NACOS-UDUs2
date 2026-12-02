@@ -84,14 +84,23 @@ Deno.serve(async (request) => {
   }
   if (inviteType === "academy-external" && !isSuperAdmin
       && !["Software Director", "Assistant Software Director"].some((role) => roles.includes(role))) {
-    const { data: positions, error: positionsError } = await admin.from("executive_positions")
-      .select("id")
-      .eq("holder_user_id", identity.user.id)
-      .eq("is_active", true)
-      .eq("can_invite_academy_learners", true)
-      .limit(1);
+    const [{ data: positions, error: positionsError }, { data: delegations, error: delegationsError }] = await Promise.all([
+      admin.from("executive_positions")
+        .select("id")
+        .eq("holder_user_id", identity.user.id)
+        .eq("is_active", true)
+        .eq("can_invite_academy_learners", true)
+        .limit(1),
+      admin.from("role_delegations")
+        .select("expires_at")
+        .eq("user_id", identity.user.id)
+        .eq("permission", "invite_academy_learners"),
+    ]);
     if (positionsError) return respond(500, { error: `Could not verify executive invitation authority: ${positionsError.message}` });
-    if (!positions?.length) {
+    if (delegationsError) return respond(500, { error: `Could not verify delegated invitation authority: ${delegationsError.message}` });
+    const hasDelegatedInvitationAccess = (delegations ?? []).some((delegation) =>
+      !delegation.expires_at || Date.parse(delegation.expires_at) > Date.now());
+    if (!positions?.length && !hasDelegatedInvitationAccess) {
       return respond(403, { error: "Your role is not authorized to invite external Academy learners." });
     }
   }

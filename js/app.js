@@ -1,6 +1,7 @@
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
 import { parseAdmissionNumber } from './data/admission.js';
 import { createQuestionDrafts, extractPdfText } from './data/pdfQuestions.js';
+import { normalizeGoogleDriveShareUrl } from './data/googleDrive.js';
 import { ACADEMY_WEEKS, LESSONS, TRACKS } from './data/courses.js';
 import { isPortalFeatureVisible, PORTAL_FEATURES, PORTAL_ROLES } from './data/portal.js';
 import { PUBLIC_PAGES } from './data/publicSite.js';
@@ -260,7 +261,7 @@ async function loadPortalSession() {
   if (authError) throw authError;
   if (!authData.user) return null;
 
-  const [profileResult, rolesResult, executiveResult] = await Promise.all([
+  const [profileResult, rolesResult, executiveResult, delegationsResult] = await Promise.all([
     supabase.from('profiles')
       .select('id, full_name, admission_number, department, entry_year, current_level, academic_session, account_status, academy_approved, leaderboard_opt_in')
       .eq('id', authData.user.id).maybeSingle(),
@@ -268,13 +269,19 @@ async function loadPortalSession() {
     supabase.from('executive_positions')
       .select('title, can_manage_homepage, can_invite_academy_learners, can_appoint_class_reps')
       .eq('holder_user_id', authData.user.id).eq('is_active', true),
+    supabase.from('role_delegations').select('permission, expires_at')
+      .eq('user_id', authData.user.id),
   ]);
   if (profileResult.error) throw profileResult.error;
   if (rolesResult.error) throw rolesResult.error;
   if (executiveResult.error) throw executiveResult.error;
+  if (delegationsResult.error) throw delegationsResult.error;
   if (!profileResult.data) throw new Error('Your account has no portal profile. Ask an authorized administrator to provision it.');
   if (profileResult.data.account_status !== 'active') throw new Error('Your portal account is not active. Contact an authorized administrator.');
   const assignedRoles = rolesResult.data.map((item) => item.role);
+  const delegatedPermissions = (delegationsResult.data ?? [])
+    .filter((item) => !item.expires_at || Date.parse(item.expires_at) > Date.now())
+    .map((item) => item.permission);
   const executivePositions = executiveResult.data ?? [];
   const admissionExempt = [
     'Super Admin',
@@ -304,15 +311,20 @@ async function loadPortalSession() {
     role,
     roles: assignedRoles,
     capabilities: {
-      manageHomepage: assignedRoles.includes('Super Admin') || executivePositions.some((position) => position.can_manage_homepage),
+      manageHomepage: assignedRoles.includes('Super Admin') || executivePositions.some((position) => position.can_manage_homepage)
+        || delegatedPermissions.includes('manage_homepage'),
       inviteAcademyLearners: ['Super Admin', 'Software Director', 'Assistant Software Director'].some((assignedRole) => assignedRoles.includes(assignedRole))
-        || executivePositions.some((position) => position.can_invite_academy_learners),
+        || executivePositions.some((position) => position.can_invite_academy_learners)
+        || delegatedPermissions.includes('invite_academy_learners'),
       appointClassReps: assignedRoles.includes('Super Admin')
-        || executivePositions.some((position) => position.can_appoint_class_reps),
+        || executivePositions.some((position) => position.can_appoint_class_reps)
+        || delegatedPermissions.includes('appoint_class_reps'),
       manageAcademyCourses: ['Super Admin', 'Software Director', 'Assistant Software Director'].some((assignedRole) => assignedRoles.includes(assignedRole))
-        || hasAcademyDirectorOffice,
+        || hasAcademyDirectorOffice || delegatedPermissions.includes('academy.courses.manage'),
       reviewAcademyApplications: ['Super Admin', 'Software Director', 'Assistant Software Director'].some((assignedRole) => assignedRoles.includes(assignedRole))
-        || hasAcademyDirectorOffice,
+        || hasAcademyDirectorOffice || delegatedPermissions.includes('academy.enrollments.review'),
+      promoteStudents: assignedRoles.includes('Super Admin') || delegatedPermissions.includes('students.promote'),
+      delegatedPermissions,
     },
   };
 }
@@ -335,6 +347,10 @@ function hasFeatureAccess(feature, session) {
   const role = typeof session === 'string' ? session : session.role;
   if (role === 'Super Admin') return true;
   if (typeof session !== 'string') {
+    if (feature.slug === 'class-representatives') return Boolean(session.capabilities?.appointClassReps);
+    if (feature.slug === 'content-management') return Boolean(session.capabilities?.manageHomepage);
+    if (feature.slug === 'academy-invitations') return Boolean(session.capabilities?.inviteAcademyLearners);
+    if (feature.slug === 'student-promotions') return Boolean(session.capabilities?.promoteStudents);
     if (feature.slug === 'academy-admin') return Boolean(session.capabilities?.reviewAcademyApplications);
     if (feature.slug === 'academy-course-builder') return Boolean(session.capabilities?.manageAcademyCourses);
     if (feature.slug === 'academy') {
@@ -373,10 +389,13 @@ function portalNav(session, activePage) {
     && (feature.slug !== 'academy' || session.capabilities.manageAcademyCourses || session.capabilities.reviewAcademyApplications || (session.roles.includes('Student') && session.profile.academy_approved)),
   );
   const groups = [...new Set(features.map((feature) => feature.group))];
+  const route = currentRoute();
   const featureLink = (feature) => {
     const page = feature.slug === 'academy' ? 'academy' : 'feature';
     const href = pageUrl(page, page === 'feature' ? { slug: feature.slug } : {});
-    const current = page === activePage || (activePage === 'feature' && feature.slug === new URLSearchParams(location.search).get('slug'));
+    const current = route.page === page
+      && (page !== 'feature' ? true : route.params.get('slug') === feature.slug)
+      || (feature.slug === 'academy' && ['track', 'lesson'].includes(route.page));
     const status = feature.status === 'planned' ? '<span class="nav-status">In development</span>' : '';
     return `<a class="portal-nav-link" data-route href="${href}" ${current ? 'aria-current="page"' : ''}>${escapeHtml(feature.title)}${status}</a>`;
   };
@@ -384,9 +403,16 @@ function portalNav(session, activePage) {
     <aside class="card portal-sidebar" id="portal-sidebar">
       <div class="sidebar-heading"><strong>Campus menu</strong>${button('close-sidebar', 'Close', 'button secondary sidebar-close')}</div>
       <nav aria-label="Portal navigation">
-        <a class="portal-nav-link" data-route href="${pageUrl('portal')}" ${activePage === 'portal' ? 'aria-current="page"' : ''}>Overview</a>
-        <a class="portal-nav-link" data-route href="${pageUrl('profile')}" ${activePage === 'profile' ? 'aria-current="page"' : ''}>My profile</a>
-        ${groups.map((group) => `<section class="nav-group"><h2>${escapeHtml(group)}</h2>${features.filter((feature) => feature.group === group).map(featureLink).join('')}</section>`).join('')}
+        <a class="portal-nav-link" data-route href="${pageUrl('portal')}" ${route.page === 'portal' ? 'aria-current="page"' : ''}>Overview</a>
+        <a class="portal-nav-link" data-route href="${pageUrl('profile')}" ${route.page === 'profile' ? 'aria-current="page"' : ''}>My profile</a>
+        ${groups.map((group) => {
+          const groupFeatures = features.filter((feature) => feature.group === group);
+          const isCurrentGroup = groupFeatures.some((feature) => featureLink(feature).includes('aria-current="page"'));
+          return `<details class="nav-group" ${isCurrentGroup ? 'open' : ''}>
+            <summary><span>${escapeHtml(group)}</span><span class="nav-status">${groupFeatures.length}</span></summary>
+            ${groupFeatures.map(featureLink).join('')}
+          </details>`;
+        }).join('')}
       </nav>
     </aside>`;
 }
@@ -402,32 +428,29 @@ function portalLayout(session, activePage, body) {
   <main class="page container"><div class="portal-layout">${portalNav(session, activePage)}<section class="portal-content">${body}<div class="action-message" data-action-message aria-live="polite"></div></section></div></main>`;
 }
 
-function academyApplicationForm(session, details = {}) {
+function academyApplicationForm(session) {
   const profile = session.profile;
-  const departments = ['Computer Science', 'Software Engineering', 'Cybersecurity', 'External learner'];
-  const levels = ['100', '200', '300', '400', '500', 'External learner', 'Not applicable'];
-  const applicantType = details.applicantType || (profile.admission_number ? 'nacos-student' : 'external-learner');
+  const departments = ['Computer Science', 'Software Engineering', 'Cybersecurity'];
+  const levels = ['100', '200', '300', '400', '500'];
+  const parsedAdmission = parseAdmissionNumber(profile.admission_number);
+  const isNacosStudent = departments.includes(profile.department) && parsedAdmission?.department === profile.department;
+  const applicantType = isNacosStudent ? 'nacos-student' : 'external-learner';
+  const department = isNacosStudent ? profile.department : 'External learner';
+  const currentLevel = isNacosStudent && levels.includes(profile.current_level) ? profile.current_level : 'Not applicable';
+  const statement = 'I would like to join the NACOS Academy and develop practical technology skills.';
   return `<section class="card admin-section">
     <h2>Apply for Academy access</h2>
-    <p class="intro">Complete the application below. The NACOS Academy director or an authorized administrator must approve it before you can open courses.</p>
+    <p class="intro">Apply using your saved account details. The NACOS Academy director or an authorized administrator must approve access before you can open courses.</p>
     <form class="form" data-form="request-academy-access">
-      <label>Full name<input class="form-control" name="fullName" minlength="2" maxlength="120" value="${escapeHtml(details.fullName || profile.full_name)}" required></label>
-      <label>Account email<input class="form-control" name="email" type="email" value="${escapeHtml(session.user.email || details.email || '')}" readonly required></label>
-      <label>Applicant type<select class="form-control" name="applicantType" required>
-        <option value="nacos-student" ${applicantType === 'nacos-student' ? 'selected' : ''}>NACOS student</option>
-        <option value="external-learner" ${applicantType === 'external-learner' ? 'selected' : ''}>External Academy learner</option>
-      </select></label>
-      <label>Department<select class="form-control" name="department" required><option value="">Select department</option>
-        ${departments.map((department) => `<option value="${escapeHtml(department)}" ${(details.department || profile.department) === department ? 'selected' : ''}>${escapeHtml(department)}</option>`).join('')}
-      </select></label>
-      <label>Admission number (if applicable)<input class="form-control" name="admissionNumber" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" value="${escapeHtml(details.admissionNumber || profile.admission_number || '')}" placeholder="10-digit number; leave blank if external"></label>
-      <label>Current level<select class="form-control" name="currentLevel" required><option value="">Select level</option>
-        ${levels.map((level) => `<option value="${escapeHtml(level)}" ${(details.currentLevel || profile.current_level) === level ? 'selected' : ''}>${escapeHtml(level)}</option>`).join('')}
-      </select></label>
-      <label>Academic session<input class="form-control" name="academicSession" maxlength="20" value="${escapeHtml(details.academicSession || profile.academic_session || '')}" placeholder="For example, 2026/2027"></label>
-      <label>Why do you want to join the Academy?<textarea class="form-control" name="statement" minlength="20" maxlength="1000" rows="4" required>${escapeHtml(details.statement || '')}</textarea></label>
-      <p class="form-hint">Only provide information relevant to this application. Never enter your password or upload sensitive identity documents here.</p>
-      <div data-form-message></div><button class="button" type="submit">Submit Academy application</button>
+      <input type="hidden" name="fullName" value="${escapeHtml(profile.full_name)}">
+      <input type="hidden" name="applicantType" value="${applicantType}">
+      <input type="hidden" name="department" value="${department}">
+      <input type="hidden" name="admissionNumber" value="${escapeHtml(isNacosStudent ? parsedAdmission.admissionNumber : '')}">
+      <input type="hidden" name="currentLevel" value="${currentLevel}">
+      <input type="hidden" name="academicSession" value="${escapeHtml(profile.academic_session || '')}">
+      <input type="hidden" name="statement" value="${statement}">
+      <p class="form-hint">Your name, account email, and available student details will be shared with the Academy reviewers. Update your profile first if these details are incorrect.</p>
+      <div data-form-message></div><button class="button" type="submit">Apply now</button>
     </form>
   </section>`;
 }
@@ -441,7 +464,6 @@ async function portalDashboard(session) {
   else progressCount = `${progress.count ?? 0} lesson records`;
 
   let requestState = 'none';
-  let applicationDetails = {};
   const isStudent = session.roles.includes('Student');
   if (isStudent && !profile.academy_approved) {
     const request = await supabase.from('academy_enrollments').select('status, application_details')
@@ -449,7 +471,6 @@ async function portalDashboard(session) {
     if (request.error) requestState = 'error';
     else if (request.data) {
       requestState = request.data.status;
-      applicationDetails = request.data.application_details || {};
     }
   }
 
@@ -466,11 +487,12 @@ async function portalDashboard(session) {
   }
   const features = PORTAL_FEATURES.filter((feature) =>
     hasFeatureAccess(feature, session) && isPortalMenuVisible(feature, session));
+  const isSuperAdmin = hasAnyRole(session, ['Super Admin']);
   const requestPanel = isStudent && !profile.academy_approved
     ? requestState === 'pending'
       ? '<div class="notice"><strong>Your Academy application is pending review.</strong><p>The NACOS Academy director or an authorized administrator will review your details.</p></div>'
       : requestState === 'denied' || requestState === 'revoked'
-        ? `<div class="notice"><strong>Your previous Academy application was not approved.</strong><p>You can update your details and submit it again.</p></div>${academyApplicationForm(session, applicationDetails)}`
+        ? `<div class="notice"><strong>Your previous Academy application was not approved.</strong><p>You can submit a new application using your saved profile details.</p></div>${academyApplicationForm(session)}`
         : requestState === 'error'
           ? '<div class="notice">Academy application status could not be loaded. Please try again later.</div>'
           : requestState === 'approved'
@@ -478,7 +500,10 @@ async function portalDashboard(session) {
             : academyApplicationForm(session)
     : '';
 
-  const cards = features.filter((feature) =>
+  const dashboardFeatures = (isSuperAdmin
+    ? features.filter((feature) => !['Academy Management', 'People & Access', 'Campus Operations'].includes(feature.group))
+    : features).slice(0, 6);
+  const cards = dashboardFeatures.filter((feature) =>
     feature.slug !== 'academy' || session.capabilities.manageAcademyCourses || session.capabilities.reviewAcademyApplications || (isStudent && profile.academy_approved),
   )
     .map((feature) => {
@@ -490,6 +515,15 @@ async function portalDashboard(session) {
         <span class="meta">${feature.status === 'available' ? 'Open service →' : 'View status →'}</span>
       </a>`;
     }).join('');
+  const adminShortcuts = isSuperAdmin
+    ? ['user-management', 'academy-admin', 'roles-permissions', 'audit-logs']
+      .map((slug) => features.find((feature) => feature.slug === slug))
+      .filter(Boolean)
+      .map((feature) => `<a class="card feature-card" data-route href="${pageUrl('feature', { slug: feature.slug })}">
+        <span class="tile-icon">${escapeHtml(feature.title.slice(0, 1))}</span><h3>${escapeHtml(feature.title)}</h3>
+        <p>${escapeHtml(feature.description)}</p><span class="meta">Open admin tool →</span>
+      </a>`).join('')
+    : '';
 
   return portalLayout(session, 'portal', `
     <section class="portal-banner">
@@ -508,6 +542,7 @@ async function portalDashboard(session) {
     ${requestPanel}
     <div class="section-heading" style="margin-top:34px"><p class="eyebrow">Your workspace</p><h2>Campus services</h2></div>
     <div class="grid three">${cards}<a class="card feature-card" data-route href="${pageUrl('profile')}"><span class="tile-icon">P</span><h3>My profile</h3><p>Review your portal identity and assigned role.</p><span class="meta">Open profile →</span></a></div>
+    ${adminShortcuts ? `<div class="section-heading" style="margin-top:30px"><p class="eyebrow">Administration</p><h2>Quick access</h2></div><div class="grid three">${adminShortcuts}</div>` : ''}
   `);
 }
 
@@ -557,8 +592,8 @@ function studentProvisioningPage(session) {
 }
 
 function studentPromotionsPage(session) {
-  if (session.role !== 'Super Admin') {
-    return portalLayout(session, 'feature', '<div class="card"><h1>Access restricted</h1><p>Only a Super Admin may apply cohort promotions.</p></div>');
+  if (!session.capabilities.promoteStudents) {
+    return portalLayout(session, 'feature', '<div class="card"><h1>Access restricted</h1><p>A Super Admin must grant student-promotion access before you can use this tool.</p></div>');
   }
   const year = new Date().getFullYear();
   return portalLayout(session, 'feature', `
@@ -631,12 +666,12 @@ async function userManagementPage(session) {
 
   return portalLayout(session, 'feature', `
     <section class="portal-banner"><p class="eyebrow">Super Admin controls</p><h1>User & role management</h1><p>${profiles.length} portal accounts · role changes are recorded by database audit triggers.</p></section>
-    <section class="card admin-section"><h2>Invite another Super Admin</h2>
+    <section class="card admin-section"><h2>Invite a new administrator</h2>
       <p class="intro">Only this Super Admin workflow can grant the Super Admin role. The new administrator receives an email invitation and must finish account setup.</p>
       <form class="form admin-form" data-form="invite-super-admin">
         <label>Full name<input class="form-control" name="fullName" minlength="2" maxlength="120" required></label>
         <label>Email address<input class="form-control" name="email" type="email" autocomplete="email" required></label>
-        <div data-form-message></div><button class="button" type="submit">Invite Super Admin</button>
+        <div data-form-message></div><button class="button" type="submit">Invite administrator</button>
       </form>
     </section>
     <section class="card admin-section"><h2>Assign a portal role</h2>
@@ -878,6 +913,62 @@ async function auditLogsPage(session) {
   `);
 }
 
+async function delegatedToolAccessPage(session) {
+  if (!hasAnyRole(session, ['Super Admin'])) {
+    return portalLayout(session, 'feature', '<div class="card"><h1>Access restricted</h1><p>Only a Super Admin may assign administrative tool access.</p></div>');
+  }
+  const [profilesResult, delegationsResult] = await Promise.all([
+    supabase.from('profiles').select('id, full_name').eq('account_status', 'active').order('full_name'),
+    supabase.from('role_delegations')
+      .select('id, user_id, permission, reason, created_at, expires_at')
+      .order('created_at', { ascending: false }),
+  ]);
+  if (profilesResult.error) throw profilesResult.error;
+  if (delegationsResult.error) throw delegationsResult.error;
+
+  const profiles = profilesResult.data ?? [];
+  const profilesById = new Map(profiles.map((profile) => [profile.id, profile]));
+  const delegations = delegationsResult.data ?? [];
+  const tools = PORTAL_FEATURES.filter((feature) => feature.permission);
+  const cards = tools.map((feature) => {
+    const grants = delegations.filter((item) => item.permission === feature.permission);
+    const activeGrants = grants.filter((grant) => !grant.expires_at || Date.parse(grant.expires_at) > Date.now());
+    const availableProfiles = profiles.filter((profile) => !grants.some((grant) => grant.user_id === profile.id));
+    const grantRows = grants.map((grant) => {
+      const profile = profilesById.get(grant.user_id);
+      const expired = grant.expires_at && Date.parse(grant.expires_at) <= Date.now();
+      return `<li class="delegation-row">
+        <span><strong>${escapeHtml(profile?.full_name || 'Inactive account')}</strong>
+          <small>${expired ? 'Expired' : `Granted ${escapeHtml(new Date(grant.created_at).toLocaleDateString())}`} · ${escapeHtml(grant.reason)}</small></span>
+        ${button('revoke-admin-permission', 'Remove access', 'button secondary compact-button', `data-delegation-id="${escapeHtml(grant.id)}" data-delegation-user="${escapeHtml(profile?.full_name || 'this account')}"`)}
+      </li>`;
+    }).join('');
+    return `<article class="card admin-section permission-tool-card">
+      <div><p class="eyebrow">${escapeHtml(feature.group)}</p><h2>${escapeHtml(feature.title)}</h2><p>${escapeHtml(feature.description)}</p></div>
+      <form class="form admin-form" data-form="grant-admin-permission">
+        <input type="hidden" name="permission" value="${escapeHtml(feature.permission)}">
+        <label>Give access to<select class="form-control" name="userId" required>
+          <option value="" disabled selected>${availableProfiles.length ? 'Select an account' : 'All active accounts already have access'}</option>
+          ${availableProfiles.map((profile) => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.full_name)} · ${escapeHtml(profile.id.slice(0, 8))}</option>`).join('')}
+        </select></label>
+        <label>Reason for access<input class="form-control" name="reason" minlength="8" maxlength="240" required placeholder="Required for the audit record"></label>
+        <div data-form-message></div><button class="button" type="submit" ${availableProfiles.length ? '' : 'disabled'}>Assign tool access</button>
+      </form>
+      <h3>People with access (${activeGrants.length})</h3>
+      <ul class="delegation-list">${grantRows || '<li class="meta">No additional users assigned.</li>'}</ul>
+    </article>`;
+  }).join('');
+
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Super Admin controls</p><h1>Tool access</h1>
+      <p>Give trusted accounts access to individual tools without making them Super Admins. Add multiple people to each tool; each grant and removal is recorded.</p>
+      <p class="form-hint">Account management, Super Admin invitations, audit logs and portal-wide menu settings remain restricted to Super Admins.</p>
+      ${link('feature', 'Review access changes', 'button secondary', { slug: 'audit-logs' })}
+    </section>
+    <div class="request-list">${cards}</div>
+  `);
+}
+
 async function academyAdminPage(session) {
   if (!session.capabilities.reviewAcademyApplications) {
     return portalLayout(session, 'feature', '<div class="card"><h1>Access restricted</h1></div>');
@@ -943,7 +1034,7 @@ async function portalMenuSettingsPage(session) {
 async function resourceCentrePage(session, archiveOnly = false) {
   const isAdmin = hasAnyRole(session, ['Super Admin']);
   let resourceQuery = supabase.from('campus_resources')
-    .select('id, title, description, department, course_code, academic_level, session, category, storage_path, visibility, status, created_at')
+    .select('id, title, description, department, course_code, academic_level, session, category, storage_path, drive_url, visibility, status, created_at')
     .order('created_at', { ascending: false });
   if (archiveOnly) resourceQuery = resourceQuery.eq('category', 'NACOS Archive');
   const { data: resources, error } = await resourceQuery;
@@ -951,7 +1042,9 @@ async function resourceCentrePage(session, archiveOnly = false) {
 
   const cards = await Promise.all((resources ?? []).map(async (resource) => {
     let downloadUrl = '';
-    if (resource.status === 'published' || isAdmin) {
+    if (resource.drive_url && (resource.status === 'published' || isAdmin)) {
+      downloadUrl = resource.drive_url;
+    } else if (resource.storage_path && (resource.status === 'published' || isAdmin)) {
       const { data, error: urlError } = await supabase.storage
         .from('nacos-campus-resources')
         .createSignedUrl(resource.storage_path, 300);
@@ -970,7 +1063,7 @@ async function resourceCentrePage(session, archiveOnly = false) {
         <h2>${escapeHtml(resource.title)}</h2>
         <p>${escapeHtml(resource.description || 'No description provided.')}</p>
         <p class="meta">${escapeHtml(resource.department || 'All departments')} · ${escapeHtml(resource.course_code || 'All courses')} · Level ${escapeHtml(resource.academic_level || 'All levels')} · ${escapeHtml(resource.session || 'All sessions')}</p>
-        ${downloadUrl ? `<a class="button secondary compact-button" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">Download file</a>` : '<span class="meta">Draft file — not published</span>'}
+        ${downloadUrl ? `<a class="button secondary compact-button" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">${resource.drive_url ? 'Open Google Drive document' : 'Download file'}</a>` : '<span class="meta">Draft document — not published</span>'}
       </div>${statusControl}
     </article>`;
   }));
@@ -980,12 +1073,13 @@ async function resourceCentrePage(session, archiveOnly = false) {
       <p>Browse NACOS learning materials and approved historical documents. Private student data must not be uploaded.</p>
       ${archiveOnly ? link('feature', 'Open Resource Centre', 'button secondary', { slug: 'resources' }) : link('feature', 'Open NACOS Archive', 'button secondary', { slug: 'archive' })}
     </section>
-    ${isAdmin ? `<section class="card admin-section"><h2>Upload a resource</h2>
-      <p class="form-hint">PDFs can also be used to prepare CBT drafts. Uploads are stored privately; only published items are downloadable by students.</p>
+    ${isAdmin ? `<section class="card admin-section"><h2>Add a resource</h2>
+      <p class="form-hint">Add a Google Drive share link. Google Drive’s sharing settings control document access; portal visibility controls who can see this link here.</p>
       <form class="form" data-form="save-resource">
         <label>Title<input class="form-control" name="title" minlength="2" maxlength="160" required></label>
         <label>Description<textarea class="form-control" name="description" maxlength="1000" rows="3"></textarea></label>
-        <label>File<input class="form-control" name="file" type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,.zip" required></label>
+        <label>Google Drive document link<input class="form-control" name="driveUrl" type="url" inputmode="url" placeholder="https://drive.google.com/file/d/..." maxlength="2048" required></label>
+        <p class="form-hint">Use a Google Drive file share link or a Google Docs, Sheets, Slides, or Forms link. For PDFs used to generate CBT drafts, continue using previously uploaded PDF resources.</p>
         <div class="grid two">
           <label>Category<select class="form-control" name="category" required>
             <option value="Lecture notes">Lecture notes</option><option value="Tutorial">Tutorial</option>
@@ -1002,7 +1096,7 @@ async function resourceCentrePage(session, archiveOnly = false) {
           <label>Academic session<input class="form-control" name="session" maxlength="20"></label>
           <label>Visibility<select class="form-control" name="visibility"><option value="restricted">Active portal users</option><option value="public">Public</option></select></label>
         </div>
-        <div data-form-message></div><button class="button" type="submit">Upload resource</button>
+        <div data-form-message></div><button class="button" type="submit">Save resource link</button>
       </form>
     </section>` : ''}
     <section class="request-list">${cards.join('') || `<article class="card"><p>No ${archiveOnly ? 'archive documents' : 'resources'} have been published yet.</p></article>`}</section>
@@ -1406,6 +1500,7 @@ async function portalFeaturePage(session, slug) {
   if (slug === 'class-representatives') return classRepresentativesPage(session);
   if (slug === 'class-groups') return classGroupLinksPage(session);
   if (slug === 'audit-logs') return auditLogsPage(session);
+  if (slug === 'roles-permissions') return delegatedToolAccessPage(session);
   if (slug === 'portal-menu-settings') return portalMenuSettingsPage(session);
   if (slug === 'resources') return resourceCentrePage(session);
   if (slug === 'notifications') return notificationsPage(session);
@@ -2526,7 +2621,7 @@ async function removeClassRepresentative(representativeId) {
 
 async function handlePromoteStudentCohort(form) {
   const session = await loadPortalSession();
-  if (session.role !== 'Super Admin') throw new Error('Only a Super Admin may apply cohort promotions.');
+  if (!session.capabilities.promoteStudents) throw new Error('Your account is not authorized to apply cohort promotions.');
   const values = new FormData(form);
   if (values.get('verified') !== 'on') throw new Error('Review the official results before promoting a cohort.');
   const { data, error } = await supabase.rpc('promote_student_cohort', {
@@ -2558,36 +2653,50 @@ async function handleAssignRole(form) {
   await render();
 }
 
+async function grantAdminPermission(form) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may assign administrative tool access.');
+  const values = new FormData(form);
+  const permission = String(values.get('permission') || '');
+  const userId = String(values.get('userId') || '');
+  const reason = String(values.get('reason') || '').trim();
+  if (!PORTAL_FEATURES.some((feature) => feature.permission === permission)) {
+    throw new Error('Choose a supported administrative tool.');
+  }
+  if (!userId || reason.length < 8) throw new Error('Select an account and enter an audit reason of at least 8 characters.');
+  const { error } = await supabase.from('role_delegations').insert({
+    user_id: userId,
+    permission,
+    granted_by: session.user.id,
+    reason,
+  });
+  if (error) throw error;
+  await render();
+}
+
+async function revokeAdminPermission(delegationId) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may remove administrative tool access.');
+  const { error } = await supabase.from('role_delegations').delete().eq('id', delegationId);
+  if (error) throw error;
+  await render();
+}
+
 async function handleSaveResource(form) {
   const session = await loadPortalSession();
-  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may upload campus resources.');
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may add campus resources.');
   const values = new FormData(form);
-  const file = values.get('file');
-  if (!(file instanceof File) || !file.size) throw new Error('Choose a resource file to upload.');
-  if (file.size > 25 * 1024 * 1024) throw new Error('Resource files must be 25 MB or smaller.');
-  const allowedTypes = new Set([
-    'application/pdf',
-    'application/msword',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/vnd.ms-powerpoint',
-    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    'application/zip',
-  ]);
-  if (!allowedTypes.has(file.type)) throw new Error('Upload a PDF, Word document, PowerPoint presentation, or ZIP file.');
   const title = String(values.get('title') || '').trim();
   const description = String(values.get('description') || '').trim();
+  const driveUrl = normalizeGoogleDriveShareUrl(values.get('driveUrl'));
   const category = String(values.get('category') || '');
   if (title.length < 2 || title.length > 160) throw new Error('Enter a title between 2 and 160 characters.');
+  if (!driveUrl || driveUrl.length > 2048) {
+    throw new Error('Enter a valid HTTPS Google Drive file or Google Docs, Sheets, Slides, or Forms share link.');
+  }
   if (!['Lecture notes', 'Tutorial', 'Practical', 'Past questions', 'NACOS Archive'].includes(category)) {
     throw new Error('Choose a valid resource category.');
   }
-
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '-').slice(-100) || 'resource';
-  const storagePath = `${session.user.id}/${crypto.randomUUID()}-${safeName}`;
-  const { error: uploadError } = await supabase.storage
-    .from('nacos-campus-resources')
-    .upload(storagePath, file, { cacheControl: '3600', upsert: false, contentType: file.type });
-  if (uploadError) throw uploadError;
 
   const { error: recordError } = await supabase.from('campus_resources').insert({
     title,
@@ -2597,20 +2706,15 @@ async function handleSaveResource(form) {
     academic_level: String(values.get('academicLevel') || '') || null,
     session: String(values.get('session') || '').trim() || null,
     category,
-    storage_path: storagePath,
+    storage_path: null,
+    drive_url: driveUrl,
     visibility: String(values.get('visibility') || 'restricted'),
     status: 'draft',
     uploaded_by: session.user.id,
   });
-  if (recordError) {
-    const { error: cleanupError } = await supabase.storage.from('nacos-campus-resources').remove([storagePath]);
-    if (cleanupError) {
-      throw new Error(`The resource record could not be saved (${recordError.message}); uploaded-file cleanup also failed (${cleanupError.message}).`);
-    }
-    throw recordError;
-  }
+  if (recordError) throw recordError;
   await render();
-  setActionMessage('Resource uploaded as a draft. Publish it when it is ready for students.');
+  setActionMessage('Google Drive resource link saved as a draft. Publish it when it is ready for students.');
 }
 
 async function updateResourceStatus(resourceId, nextStatus) {
@@ -3054,34 +3158,41 @@ async function requestAcademyAccess(form) {
   if (!departments.includes(department) || !levels.includes(currentLevel)) throw new Error('Choose a valid department and current level.');
   if (applicantType === 'nacos-student'
       && (!['Computer Science', 'Software Engineering', 'Cybersecurity'].includes(department)
-        || !['100', '200', '300', '400', '500'].includes(currentLevel))) {
-    throw new Error('NACOS student applications require a department and current level.');
+        || !['100', '200', '300', '400', '500', 'Not applicable'].includes(currentLevel))) {
+    throw new Error('NACOS student applications require a valid department and current level.');
   }
   if ((admissionNumber && !/^[0-9]{10}$/.test(admissionNumber)) || academicSession.length > 20) {
     throw new Error('Use the 10-digit NACOS admission format or leave the number blank for external learners.');
   }
   if (statement.length < 20 || statement.length > 1000) throw new Error('Write an application statement between 20 and 1000 characters.');
-  const { error } = await supabase.from('academy_enrollments').upsert({
-    user_id: session.profile.id,
-    track_slug: 'academy-access',
-    status: 'pending',
-    requested_at: new Date().toISOString(),
-    decided_at: null,
-    decided_by: null,
-    decision_reason: null,
-    application_details: {
-      fullName,
-      email,
-      applicantType,
-      department,
-      admissionNumber,
-      currentLevel,
-      academicSession,
-      statement,
-    },
-  }, { onConflict: 'user_id,track_slug' });
-  if (error) throw error;
-  await render();
+  const submit = form.querySelector('[type="submit"]');
+  if (submit?.disabled) return;
+  if (submit) submit.disabled = true;
+  try {
+    const { error } = await supabase.from('academy_enrollments').upsert({
+      user_id: session.profile.id,
+      track_slug: 'academy-access',
+      status: 'pending',
+      requested_at: new Date().toISOString(),
+      decided_at: null,
+      decided_by: null,
+      decision_reason: null,
+      application_details: {
+        fullName,
+        email,
+        applicantType,
+        department,
+        admissionNumber,
+        currentLevel,
+        academicSession,
+        statement,
+      },
+    }, { onConflict: 'user_id,track_slug' });
+    if (error) throw error;
+    await render();
+  } finally {
+    if (submit?.isConnected) submit.disabled = false;
+  }
 }
 
 async function savePortalMenuVisibility(form) {
@@ -3307,6 +3418,11 @@ app.addEventListener('click', async (event) => {
       if (window.confirm(`Remove the ${target.dataset.role} role from this account?`)) {
         await removeUserRole(target.dataset.userId, target.dataset.role);
       }
+    } else if (action === 'revoke-admin-permission') {
+      const target = event.target.closest('[data-delegation-id]');
+      if (target && window.confirm(`Remove this tool access from ${target.dataset.delegationUser}?`)) {
+        await revokeAdminPermission(target.dataset.delegationId);
+      }
     } else if (action === 'deactivate-executive-position') {
       const positionId = event.target.closest('[data-position-id]')?.dataset.positionId;
       if (positionId && window.confirm('Remove this position from the active NACOS leadership directory? The history will be retained.')) {
@@ -3410,6 +3526,7 @@ app.addEventListener('submit', async (event) => {
       'invite-super-admin': (form) => handlePortalInvitation(form, 'super-admin'),
       'invite-academy-learner': (form) => handlePortalInvitation(form, 'academy-external'),
       'assign-role': handleAssignRole,
+      'grant-admin-permission': grantAdminPermission,
       'save-executive-position': handleSaveExecutivePosition,
       'save-homepage': handleSaveHomepage,
       'save-academy-course': handleSaveAcademyCourse,
