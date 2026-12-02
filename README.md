@@ -4,9 +4,10 @@ The NACOS UDUS student portal and technology Academy use plain HTML, CSS and Jav
 
 ## Run locally
 
-Requirements: Node.js 20 or later. No build step or npm package installation is required.
+Requirements: Node.js 20 or later. Install the locked dependencies once:
 
 ```powershell
+npm ci
 npm run dev
 ```
 
@@ -36,6 +37,8 @@ npm test
    - `supabase/migrations/20261202040000_nacos_governance_and_content.sql`
    - `supabase/migrations/20261202050000_nacos_admin_learning_features.sql`
    - `supabase/migrations/20261202060000_academy_application_and_menu_visibility.sql`
+   - `supabase/migrations/20261202070000_admission_gate_and_profile_admin.sql`
+   - `supabase/migrations/20261202080000_community_and_student_services.sql`
 
    Review the SQL and use a new or authorized project. Do not apply it to a production database without approval and a backup.
 4. In **Authentication → URL Configuration**, set the Site URL to your final HTTPS website address and add its redirect pattern, for example `https://YOUR_SITE/*`. Keep email confirmation enabled. Configure an SMTP provider and signup abuse controls before inviting the wider student body.
@@ -53,7 +56,7 @@ npm test
 7. Sign in as the bootstrapped Super Admin and verify the admin workflows. Assign the appropriate NACOS executive and Academy director roles. The Super Admin manages office positions and capabilities, can review audit logs, request user password-reset emails, manage course publication, and control which menus appear for all accounts. Student and external learner accounts must submit an Academy application and receive an authorized approval before accessing courses.
 8. Configure Supabase Storage for executive portraits using the `nacos-executive-photos` bucket created by the governance migration. Test photo upload and public directory display.
 
-Admission numbers use `YY + five-digit department code + three-digit serial`, for example `2512106001` (Software Engineering). Department codes are `12101` Computer Science, `12106` Software Engineering, and `12107` Cybersecurity. October cohort promotions remain an authorized review operation and are not automatic.
+Admission numbers use `YY + five-digit department code + three-digit serial`, for example `2512106001` (Software Engineering). Department codes are `12101` Computer Science, `12106` Software Engineering, and `12107` Cybersecurity. Student self-signups must provide a number in this format, and existing student accounts without one are prompted before entering the portal. Invited external Academy learners and administrative accounts do not use NACOS admission numbers. **This checks format only, not identity against UDUS records**; a number can be guessed or mistyped. Never treat it as proof of identity or use the provisional membership view as an official ID. An authorized administrator can correct profile details and suspend/reactivate accounts; suspension preserves records, and email changes remain managed in Supabase Auth. October cohort promotions remain an authorized review operation and are not automatic.
 
 ## Deploy for free with Cloudflare Pages
 
@@ -80,7 +83,11 @@ This project is a static HTML/CSS/JavaScript site; `server.mjs` is only for loca
 - Administrators can request password recovery for a user, but cannot view or choose that user’s password.
 - Class representatives can publish their class invite URL. Database row-level security limits access to the matching department, level and session, plus NACOS executives and Super Admins.
 - Student and external learner accounts submit Academy application details for review by the Academy director or an authorized administrator. Approval is required before course access; denied applicants can update and resubmit.
-- Super Admins can hide or show portal menus for every account. Unfinished services are hidden by default; showing a menu does not make its workflow operational.
+- Super Admins can hide or show portal menus for every account. The Resource Centre, NACOS Archive, notifications, CBT, listed community services and listed student services have workflows after migrations 7 and 8 are applied. Other services remain hidden unless implemented; showing a menu never activates a missing backend.
+- Resource uploads are private by default and limited to 25 MB. PDF question generation extracts selectable text locally in the browser and creates editable drafts with a free template-based method; it does not use AI. Scanned PDFs require OCR. A Super Admin must review every generated question and publish the assessment. Correct answers stay in a separate table that students cannot read; timed attempts are graded by a database function.
+- Forum access and student submissions require an active Student account with a format-valid admission number. Calendar, competition and career entries are published by Super Admins. Complaints are private to the submitter and Super Admins; marketplace entries have no payment processing or in-app messaging.
+- Timetables and academic forecasts are personal planning aids. The forecast calculator uses values entered by the learner and is not an official grade report. The membership view is explicitly provisional because the portal does not verify admission identities against UDUS systems.
+- Leaderboard participation is opt-in and displays only a learner’s name and completed Academy lesson count. Turning opt-in off removes the learner from results.
 - Academy directors can save course drafts and publish courses only after completing 20–30 modules. Each module requires lesson content, practical work and a knowledge-check question; five-module checkpoints require 70% to progress.
 - Class attendance and polls are not included. Services not yet implemented remain inactive even when their menus are shown.
 - The Academy’s client-side scores and progress are learning aids, not secure formal examinations or a basis for certificates or official records.

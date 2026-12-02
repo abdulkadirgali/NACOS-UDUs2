@@ -1,4 +1,6 @@
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
+import { parseAdmissionNumber } from './data/admission.js';
+import { createQuestionDrafts, extractPdfText } from './data/pdfQuestions.js';
 import { LESSONS, TRACKS } from './data/courses.js';
 import { isPortalFeatureVisible, PORTAL_FEATURES, PORTAL_ROLES } from './data/portal.js';
 import { PUBLIC_PAGES } from './data/publicSite.js';
@@ -10,6 +12,8 @@ let backendProblem = '';
 let backendPromise;
 let activeCourseCategory = 'all';
 let portalMenuVisibility = new Map();
+let cbtDraft = null;
+let cbtCountdownTimer = null;
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -216,7 +220,7 @@ function loginPage(mode = 'signin') {
         : 'Sign in to your NACOS UDUS portal account.'}</p>
     ${backendNotice()}
     <form class="form" data-form="${reset ? 'password-reset-request' : signup ? 'signup' : 'login'}">
-      ${signup ? '<label>Full name<input class="form-control" name="fullName" type="text" autocomplete="name" minlength="2" maxlength="120" required></label>' : ''}
+      ${signup ? '<label>Full name<input class="form-control" name="fullName" type="text" autocomplete="name" minlength="2" maxlength="120" required></label><label>Admission number<input class="form-control" name="admissionNumber" inputmode="numeric" pattern="[0-9]{2}(12101|12106|12107)[0-9]{3}" maxlength="10" placeholder="YY + department code + serial" required><span class="form-hint">Use the format YY + department code + 3-digit serial. Example: 2512106001. This format check does not verify official student identity.</span></label>' : ''}
       <label>Email address<input class="form-control" name="email" type="email" autocomplete="email" required></label>
       ${reset ? '' : `<label>Password<input class="form-control" name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="${signup ? '12' : '1'}" required></label>`}
       ${signup ? '<label>Confirm password<input class="form-control" name="confirmation" type="password" autocomplete="new-password" minlength="12" required></label>' : ''}
@@ -227,7 +231,7 @@ function loginPage(mode = 'signin') {
       ? link('login', 'Already registered? Sign in', 'back-link')
       : `${button('toggle-reset', 'Forgot your password?', 'back-link')} ${link('login', 'Create an account', 'back-link', { mode: 'signup' })}`}
     <p class="form-hint">${signup
-      ? 'Self-registration creates a Student learning account but does not verify admission or create an official academic record. Use an email account you control and never reuse another service’s password.'
+      ? 'Admission numbers are checked for format and department code only; NACOS has not verified the number against official student records. Use an email account you control and never reuse another service’s password.'
       : 'Never share your password. Student accounts can apply for Academy access; a director must approve the application. Admission records and privileged roles require separate verification.'}</p>
   </section></main>${publicFooter()}`;
 }
@@ -256,7 +260,7 @@ async function loadPortalSession() {
 
   const [profileResult, rolesResult, executiveResult] = await Promise.all([
     supabase.from('profiles')
-      .select('id, full_name, admission_number, department, entry_year, current_level, academic_session, account_status, academy_approved')
+      .select('id, full_name, admission_number, department, entry_year, current_level, academic_session, account_status, academy_approved, leaderboard_opt_in')
       .eq('id', authData.user.id).maybeSingle(),
     supabase.from('user_roles').select('role').eq('user_id', authData.user.id),
     supabase.from('executive_positions')
@@ -270,6 +274,12 @@ async function loadPortalSession() {
   if (profileResult.data.account_status !== 'active') throw new Error('Your portal account is not active. Contact an authorized administrator.');
   const assignedRoles = rolesResult.data.map((item) => item.role);
   const executivePositions = executiveResult.data ?? [];
+  const admissionExempt = [
+    'Super Admin',
+    'NACOS Executive',
+    'Software Director',
+    'Assistant Software Director',
+  ].some((privilegedRole) => assignedRoles.includes(privilegedRole));
   const executiveRole = ['Super Admin', 'NACOS Executive', 'Software Director', 'Assistant Software Director']
     .find((candidate) => assignedRoles.includes(candidate));
   const role = executiveRole
@@ -280,6 +290,10 @@ async function loadPortalSession() {
   return {
     user: authData.user,
     profile: profileResult.data,
+    requiresAdmission: assignedRoles.includes('Student')
+      && !parseAdmissionNumber(profileResult.data.admission_number)
+      && !admissionExempt
+      && !['external-learner', 'nacos-administrator'].includes(authData.user.app_metadata?.portal_account_type),
     role,
     roles: assignedRoles,
     capabilities: {
@@ -290,6 +304,20 @@ async function loadPortalSession() {
         || executivePositions.some((position) => position.can_appoint_class_reps),
     },
   };
+}
+
+function admissionNumberPage(session) {
+  return `<main class="auth-wrap"><section class="card auth-card">
+    <div class="auth-brand"><img class="brand-logo" src="./public/nacos-logo.png" alt=""><span>NACOS UDUS</span></div>
+    <h1>Admission number required</h1>
+    <p class="intro">Enter your admission number to continue to the student portal. Only the format and supported department code are checked; this does not verify the number against official records.</p>
+    <form class="form" data-form="claim-admission-number">
+      <label>Admission number<input class="form-control" name="admissionNumber" inputmode="numeric" pattern="[0-9]{2}(12101|12106|12107)[0-9]{3}" maxlength="10" placeholder="2512106001" required></label>
+      <div data-form-message></div><button class="button" type="submit">Continue to portal</button>
+    </form>
+    <p class="form-hint">Signed in as ${escapeHtml(session.profile.full_name)}.</p>
+    ${button('sign-out', 'Sign out', 'button secondary')}
+  </section></main>`;
 }
 
 function hasFeatureAccess(feature, session) {
@@ -537,7 +565,7 @@ async function userManagementPage(session) {
   if (session.role !== 'Super Admin') return portalLayout(session, 'feature', '<div class="card"><h1>Access restricted</h1></div>');
   const [profilesResult, rolesResult] = await Promise.all([
     supabase.from('profiles')
-      .select('id, full_name, admission_number, department, entry_year, account_status')
+    .select('id, full_name, admission_number, department, entry_year, current_level, academic_session, account_status')
       .order('full_name'),
     supabase.from('user_roles').select('user_id, role').order('created_at'),
   ]);
@@ -564,7 +592,18 @@ async function userManagementPage(session) {
       : button('change-account-status', profile.account_status === 'active' ? 'Suspend account' : 'Activate account', 'button secondary compact-button', `data-user-id="${escapeHtml(profile.id)}" data-next-status="${nextStatus}"`);
     const resetControl = button('send-password-reset', 'Email password reset', 'button secondary compact-button', `data-user-id="${escapeHtml(profile.id)}" data-user-name="${escapeHtml(profile.full_name)}"`);
     return `<tr>
-      <td><strong>${escapeHtml(profile.full_name)}</strong><span class="table-subtext">${escapeHtml(profile.admission_number || 'No verified admission record')} · ${escapeHtml(profile.department || 'No department record')}</span><span class="table-subtext">Auth ID: <code>${escapeHtml(profile.id)}</code></span></td>
+      <td><strong>${escapeHtml(profile.full_name)}</strong><span class="table-subtext">${escapeHtml(profile.admission_number || 'No admission number')} · ${escapeHtml(profile.department || 'No department')}</span><span class="table-subtext">Auth ID: <code>${escapeHtml(profile.id)}</code></span>
+        <details class="admin-edit-details"><summary>Edit profile details</summary>
+          <form class="form" data-form="admin-update-profile" data-user-id="${escapeHtml(profile.id)}">
+            <label>Full name<input class="form-control" name="fullName" minlength="2" maxlength="120" value="${escapeHtml(profile.full_name)}" required></label>
+            <label>Admission number<input class="form-control" name="admissionNumber" inputmode="numeric" pattern="([0-9]{2}(12101|12106|12107)[0-9]{3})?" maxlength="10" value="${escapeHtml(profile.admission_number || '')}" placeholder="Leave blank if not applicable"></label>
+            <label>Current level<select class="form-control" name="currentLevel"><option value="">Not set</option>${['100', '200', '300', '400', '500'].map((level) => `<option value="${level}" ${profile.current_level === level ? 'selected' : ''}>${level}</option>`).join('')}</select></label>
+            <label>Academic session<input class="form-control" name="academicSession" maxlength="20" value="${escapeHtml(profile.academic_session || '')}" placeholder="e.g. 2025/2026"></label>
+            <label>Reason for change<input class="form-control" name="reason" minlength="8" maxlength="240" required></label>
+            <div data-form-message></div><button class="button secondary compact-button" type="submit">Save details</button>
+          </form>
+        </details>
+      </td>
       <td>${roleControls || '<span class="meta">No role assigned</span>'}</td>
       <td><span class="status-chip ${profile.account_status === 'active' ? 'status-active' : 'status-warning'}">${escapeHtml(profile.account_status)}</span></td>
       <td><div class="account-actions">${statusControl}${resetControl}</div></td>
@@ -591,6 +630,7 @@ async function userManagementPage(session) {
       </form>` : '<p>No portal profiles exist yet.</p>'}
     </section>
     <section class="card admin-section"><h2>Portal accounts</h2>
+      <p class="form-hint">Suspend accounts to remove portal access while preserving account history. Profile edits are audited; email addresses are managed separately by Supabase Auth.</p>
       <p class="form-hint">Password reset sends a one-time email link to the account’s confirmed email address. Administrators never see or set the user’s password.</p>
       <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Profile</th><th>Assigned roles</th><th>Status</th><th>Account actions</th></tr></thead><tbody>${accountRows || '<tr><td colspan="4">No accounts found.</td></tr>'}</tbody></table></div>
     </section>
@@ -879,6 +919,444 @@ async function portalMenuSettingsPage(session) {
   `);
 }
 
+async function resourceCentrePage(session, archiveOnly = false) {
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  let resourceQuery = supabase.from('campus_resources')
+    .select('id, title, description, department, course_code, academic_level, session, category, storage_path, visibility, status, created_at')
+    .order('created_at', { ascending: false });
+  if (archiveOnly) resourceQuery = resourceQuery.eq('category', 'NACOS Archive');
+  const { data: resources, error } = await resourceQuery;
+  if (error) throw error;
+
+  const cards = await Promise.all((resources ?? []).map(async (resource) => {
+    let downloadUrl = '';
+    if (resource.status === 'published' || isAdmin) {
+      const { data, error: urlError } = await supabase.storage
+        .from('nacos-campus-resources')
+        .createSignedUrl(resource.storage_path, 300);
+      if (urlError) throw urlError;
+      downloadUrl = data.signedUrl;
+    }
+    const statusControl = isAdmin
+      ? `<div class="account-actions">
+          ${resource.status !== 'published' ? button('resource-status', 'Publish', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}" data-next-status="published"`) : ''}
+          ${resource.status !== 'archived' ? button('resource-status', 'Archive', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}" data-next-status="archived"`) : ''}
+          ${resource.status !== 'draft' ? button('resource-status', 'Return to draft', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}" data-next-status="draft"`) : ''}
+        </div>`
+      : '';
+    return `<article class="card request-card">
+      <div><p class="eyebrow">${escapeHtml(resource.category)} · ${escapeHtml(resource.status)}</p>
+        <h2>${escapeHtml(resource.title)}</h2>
+        <p>${escapeHtml(resource.description || 'No description provided.')}</p>
+        <p class="meta">${escapeHtml(resource.department || 'All departments')} · ${escapeHtml(resource.course_code || 'All courses')} · Level ${escapeHtml(resource.academic_level || 'All levels')} · ${escapeHtml(resource.session || 'All sessions')}</p>
+        ${downloadUrl ? `<a class="button secondary compact-button" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">Download file</a>` : '<span class="meta">Draft file — not published</span>'}
+      </div>${statusControl}
+    </article>`;
+  }));
+  const title = archiveOnly ? 'NACOS Archive' : 'Resource Centre';
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Learning resources</p><h1>${title}</h1>
+      <p>Browse NACOS learning materials and approved historical documents. Private student data must not be uploaded.</p>
+      ${archiveOnly ? link('feature', 'Open Resource Centre', 'button secondary', { slug: 'resources' }) : link('feature', 'Open NACOS Archive', 'button secondary', { slug: 'archive' })}
+    </section>
+    ${isAdmin ? `<section class="card admin-section"><h2>Upload a resource</h2>
+      <p class="form-hint">PDFs can also be used to prepare CBT drafts. Uploads are stored privately; only published items are downloadable by students.</p>
+      <form class="form" data-form="save-resource">
+        <label>Title<input class="form-control" name="title" minlength="2" maxlength="160" required></label>
+        <label>Description<textarea class="form-control" name="description" maxlength="1000" rows="3"></textarea></label>
+        <label>File<input class="form-control" name="file" type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,.zip" required></label>
+        <div class="grid two">
+          <label>Category<select class="form-control" name="category" required>
+            <option value="Lecture notes">Lecture notes</option><option value="Tutorial">Tutorial</option>
+            <option value="Practical">Practical</option><option value="Past questions">Past questions</option>
+            <option value="NACOS Archive">NACOS Archive</option>
+          </select></label>
+          <label>Department<select class="form-control" name="department"><option value="">All departments</option>
+            <option>Computer Science</option><option>Software Engineering</option><option>Cybersecurity</option>
+          </select></label>
+          <label>Course code<input class="form-control" name="courseCode" maxlength="30"></label>
+          <label>Academic level<select class="form-control" name="academicLevel"><option value="">All levels</option>
+            <option>100</option><option>200</option><option>300</option><option>400</option><option>500</option>
+          </select></label>
+          <label>Academic session<input class="form-control" name="session" maxlength="20"></label>
+          <label>Visibility<select class="form-control" name="visibility"><option value="restricted">Active portal users</option><option value="public">Public</option></select></label>
+        </div>
+        <div data-form-message></div><button class="button" type="submit">Upload resource</button>
+      </form>
+    </section>` : ''}
+    <section class="request-list">${cards.join('') || `<article class="card"><p>No ${archiveOnly ? 'archive documents' : 'resources'} have been published yet.</p></article>`}</section>
+  `);
+}
+
+async function notificationsPage(session) {
+  const { data: notifications, error } = await supabase.from('notifications')
+    .select('id, category, title, body, href, read_at, created_at')
+    .eq('user_id', session.user.id)
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) throw error;
+  const items = (notifications ?? []).map((notification) => `
+    <article class="card request-card ${notification.read_at ? '' : 'notification-unread'}">
+      <div><p class="eyebrow">${escapeHtml(notification.category)} · ${escapeHtml(new Date(notification.created_at).toLocaleString())}</p>
+        <h2>${escapeHtml(notification.title)}</h2><p>${escapeHtml(notification.body)}</p>
+        ${notification.href ? `<a data-route href="${escapeHtml(notification.href)}">Open related page</a>` : ''}
+      </div>
+      ${notification.read_at ? '<span class="meta">Read</span>' : button('mark-notification-read', 'Mark as read', 'button secondary compact-button', `data-notification-id="${escapeHtml(notification.id)}"`)}
+    </article>`).join('');
+  const adminForm = hasAnyRole(session, ['Super Admin']) ? `
+    <section class="card admin-section"><h2>Send a portal announcement</h2>
+      <p class="form-hint">This creates an in-app notification for every active account. It does not send email or SMS.</p>
+      <form class="form" data-form="broadcast-notification">
+        <label>Title<input class="form-control" name="title" minlength="2" maxlength="120" required></label>
+        <label>Message<textarea class="form-control" name="body" minlength="1" maxlength="1000" rows="4" required></textarea></label>
+        <div data-form-message></div><button class="button" type="submit">Send to active accounts</button>
+      </form>
+    </section>` : '';
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Community</p><h1>Notifications</h1>
+      <p>Private portal updates and announcements for your account.</p></section>
+    ${adminForm}
+    <section class="request-list">${items || '<article class="card"><p>You have no notifications yet.</p></article>'}</section>
+  `);
+}
+
+async function communityForumPage(session) {
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  let postQuery = supabase.from('community_posts')
+    .select('id, user_id, title, body, created_at, status')
+    .order('created_at', { ascending: false })
+    .limit(50);
+  if (!isAdmin) postQuery = postQuery.eq('status', 'published');
+  const { data: posts, error: postsError } = await postQuery;
+  if (postsError) throw postsError;
+  const postIds = (posts ?? []).map((post) => post.id);
+  const commentsResult = postIds.length
+    ? await supabase.from('community_comments')
+      .select('id, post_id, user_id, body, created_at')
+      .in('post_id', postIds)
+      .order('created_at')
+      .limit(500)
+    : { data: [], error: null };
+  if (commentsResult.error) throw commentsResult.error;
+  const commentsByPost = new Map();
+  for (const comment of commentsResult.data ?? []) {
+    const comments = commentsByPost.get(comment.post_id) ?? [];
+    comments.push(comment);
+    commentsByPost.set(comment.post_id, comments);
+  }
+  const cards = (posts ?? []).map((post) => {
+    const comments = (commentsByPost.get(post.id) ?? []).map((comment) => `
+      <article class="notice"><p>${escapeHtml(comment.body)}</p>
+        <small>${comment.user_id === session.user.id ? 'You' : 'NACOS student'} · ${escapeHtml(new Date(comment.created_at).toLocaleString())}</small>
+      </article>`).join('');
+    return `<article class="card admin-section">
+      <p class="eyebrow">${post.user_id === session.user.id ? 'Your post' : 'Student discussion'} · ${escapeHtml(new Date(post.created_at).toLocaleString())}</p>
+      <h2>${escapeHtml(post.title)}</h2><p>${escapeHtml(post.body)}</p>
+      <div class="request-list">${comments || '<p class="meta">No replies yet.</p>'}</div>
+      ${session.roles.includes('Student') && session.profile.admission_number ? `<form class="form" data-form="community-comment" data-post-id="${escapeHtml(post.id)}">
+        <label>Reply<textarea class="form-control" name="body" minlength="2" maxlength="2000" rows="2" required></textarea></label>
+        <div data-form-message></div><button class="button secondary compact-button" type="submit">Post reply</button>
+      </form>` : ''}${isAdmin ? button('remove-community-post', 'Remove post', 'button secondary compact-button', `data-post-id="${escapeHtml(post.id)}"`) : ''}
+    </article>`;
+  }).join('');
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Community</p><h1>Student Forum</h1>
+      <p>Discuss computing and campus life respectfully. Do not post private information, passwords, or allegations about identifiable people.</p></section>
+    <section class="card admin-section"><h2>Start a discussion</h2>
+      <form class="form" data-form="community-post">
+        <label>Title<input class="form-control" name="title" minlength="5" maxlength="160" required></label>
+        <label>Message<textarea class="form-control" name="body" minlength="10" maxlength="5000" rows="4" required></textarea></label>
+        <div data-form-message></div><button class="button" type="submit">Publish discussion</button>
+      </form>
+    </section>
+    <section class="request-list">${cards || '<article class="card"><p>No discussions yet. Start the first one.</p></article>'}</section>
+  `);
+}
+
+async function studentServiceItemsPage(session, slug) {
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  const canRegister = session.roles.includes('Student') && Boolean(session.profile.admission_number);
+  const labels = {
+    'lost-found': ['Lost & Found', 'Report a lost item or help reunite a found item with its owner. Do not post phone numbers or sensitive personal details.'],
+    complaints: ['Complaints & Support', 'Submit a private concern. Only you and authorized Super Admins can read it. Do not use this form for emergencies.'],
+    marketplace: ['Student Marketplace', 'Post a student listing for moderator review. No payments, escrow, or in-app messaging are provided. Meet safely and independently verify items.'],
+    calendar: ['Campus Calendar', 'Review published academic and association dates.'],
+    competitions: ['Competitions & Hackathons', 'Discover approved competitions and register before their start time.'],
+    careers: ['Careers & Opportunities', 'Browse opportunities reviewed and published by NACOS administrators. Verify details with the provider before applying.'],
+  };
+  const [title, description] = labels[slug];
+  const { data: items, error } = await supabase.from('student_service_items')
+    .select('id, service_slug, created_by, title, body, category, location, starts_at, ends_at, status, created_at')
+    .eq('service_slug', slug)
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) throw error;
+
+  let registrations = new Set();
+  if (slug === 'competitions') {
+    const { data: rows, error: registrationError } = await supabase.from('competition_registrations')
+      .select('item_id')
+      .eq('user_id', session.user.id);
+    if (registrationError) throw registrationError;
+    registrations = new Set((rows ?? []).map((row) => row.item_id));
+  }
+  const cards = (items ?? []).map((item) => {
+    let action = '';
+    if (isAdmin) {
+      const options = slug === 'complaints'
+        ? [['resolved', 'Mark resolved'], ['closed', 'Close']]
+        : slug === 'lost-found'
+          ? [['published', 'Publish'], ['resolved', 'Mark resolved'], ['closed', 'Close']]
+          : [['published', 'Publish'], ['archived', 'Archive']];
+      action = `<div class="account-actions">${options.filter(([status]) => status !== item.status)
+        .map(([status, label]) => button('service-item-status', label, 'button secondary compact-button',
+          `data-item-id="${escapeHtml(item.id)}" data-next-status="${status}"`)).join('')}</div>`;
+    } else if (canRegister && slug === 'competitions' && item.status === 'published' && (!item.starts_at || new Date(item.starts_at) > new Date())) {
+      action = registrations.has(item.id)
+        ? '<span class="status-chip status-active">Registered</span>'
+        : button('register-competition', 'Register', 'button secondary compact-button', `data-item-id="${escapeHtml(item.id)}"`);
+    }
+    return `<article class="card request-card"><div>
+      <p class="eyebrow">${escapeHtml(item.category || title)} · ${escapeHtml(item.status)}</p>
+      <h2>${escapeHtml(item.title)}</h2><p>${escapeHtml(item.body)}</p>
+      ${item.starts_at ? `<p class="meta">${escapeHtml(new Date(item.starts_at).toLocaleString())}${item.ends_at ? ` – ${escapeHtml(new Date(item.ends_at).toLocaleString())}` : ''}${item.location ? ` · ${escapeHtml(item.location)}` : ''}</p>` : ''}
+      ${['complaints', 'lost-found', 'marketplace'].includes(slug) ? `<p class="meta">${item.created_by === session.user.id ? 'Submitted by you' : 'Student submission'} · ${escapeHtml(new Date(item.created_at).toLocaleDateString())}</p>` : ''}
+    </div>${action}</article>`;
+  }).join('');
+
+  const eventAdminForm = isAdmin && ['calendar', 'competitions', 'careers'].includes(slug) ? `
+    <section class="card admin-section"><h2>Publish an item</h2>
+      <form class="form" data-form="create-service-item" data-service-slug="${slug}">
+        <label>Title<input class="form-control" name="title" minlength="3" maxlength="160" required></label>
+        <label>Description<textarea class="form-control" name="body" minlength="10" maxlength="3000" rows="4" required></textarea></label>
+        <label>Category<input class="form-control" name="category" maxlength="100" placeholder="${slug === 'careers' ? 'Internship, scholarship, entry-level role…' : 'Optional category'}"></label>
+        ${slug !== 'careers' ? `<label>Location<input class="form-control" name="location" maxlength="120"></label>
+          <div class="grid two"><label>Start date and time<input class="form-control" name="startsAt" type="datetime-local"></label>
+          <label>End date and time<input class="form-control" name="endsAt" type="datetime-local"></label></div>` : ''}
+        <div data-form-message></div><button class="button" type="submit">Publish</button>
+      </form>
+    </section>` : '';
+  const requestForm = !isAdmin && ['lost-found', 'complaints', 'marketplace'].includes(slug) ? `
+    <section class="card admin-section"><h2>${slug === 'complaints' ? 'Submit a private concern' : slug === 'lost-found' ? 'Submit a report' : 'Create a listing'}</h2>
+      <form class="form" data-form="create-service-item" data-service-slug="${slug}">
+        <label>Title<input class="form-control" name="title" minlength="3" maxlength="160" required></label>
+        <label>${slug === 'complaints' ? 'Private details' : 'Description'}<textarea class="form-control" name="body" minlength="10" maxlength="3000" rows="5" required></textarea></label>
+        <label>Category<input class="form-control" name="category" maxlength="100" placeholder="${slug === 'lost-found' ? 'Lost or found' : 'Optional'}"></label>
+        ${slug === 'lost-found' ? '<label>General location (do not enter a home address)<input class="form-control" name="location" maxlength="120"></label>' : ''}
+        <div data-form-message></div><button class="button" type="submit">Submit for review</button>
+      </form>
+    </section>` : '';
+  const note = slug === 'complaints' ? '<p class="form-hint">Only you and authorized Super Admins can view a complaint. Admins may contact you through the portal if follow-up is needed.</p>' : '';
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Student services</p><h1>${title}</h1><p>${description}</p>${note}</section>
+    ${eventAdminForm}${requestForm}
+    <section class="request-list">${cards || `<article class="card"><p>No ${escapeHtml(title.toLowerCase())} entries are available yet.</p></article>`}</section>
+  `);
+}
+
+async function studentTimetablePage(session) {
+  const { data: entries, error } = await supabase.from('student_timetable_entries')
+    .select('id, course_code, course_title, weekday, starts_at, ends_at, venue, academic_session')
+    .eq('user_id', session.user.id)
+    .order('weekday')
+    .order('starts_at');
+  if (error) throw error;
+  const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const conflicts = new Set();
+  for (let first = 0; first < (entries ?? []).length; first += 1) {
+    for (let second = first + 1; second < entries.length; second += 1) {
+      const current = entries[first];
+      const other = entries[second];
+      if (current.weekday === other.weekday
+          && current.starts_at < other.ends_at
+          && other.starts_at < current.ends_at) {
+        conflicts.add(current.id);
+        conflicts.add(other.id);
+      }
+    }
+  }
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Student services</p><h1>Smart Timetable</h1>
+      <p>Organize your own classes and identify scheduling conflicts. This is a personal planner, not an official UDUS timetable.</p></section>
+    <section class="card admin-section"><h2>Add a class</h2>
+      <form class="form" data-form="save-timetable-entry">
+        <label>Course code<input class="form-control" name="courseCode" minlength="2" maxlength="30" required></label>
+        <label>Course title<input class="form-control" name="courseTitle" minlength="2" maxlength="160" required></label>
+        <div class="grid two"><label>Day<select class="form-control" name="weekday">${weekdays.map((day, index) => `<option value="${index + 1}">${day}</option>`).join('')}</select></label>
+          <label>Venue<input class="form-control" name="venue" maxlength="120"></label>
+          <label>Starts<input class="form-control" name="startsAt" type="time" required></label>
+          <label>Ends<input class="form-control" name="endsAt" type="time" required></label></div>
+        <label>Academic session<input class="form-control" name="academicSession" minlength="4" maxlength="20" required></label>
+        <div data-form-message></div><button class="button" type="submit">Add to timetable</button>
+      </form>
+    </section>
+    <section class="request-list">${(entries ?? []).map((entry) => `<article class="card request-card">
+      <div><p class="eyebrow">${weekdays[Number(entry.weekday) - 1]} · ${escapeHtml(entry.academic_session)}</p>
+        <h2>${escapeHtml(entry.course_code)} — ${escapeHtml(entry.course_title)}</h2>
+        <p>${escapeHtml(entry.starts_at.slice(0, 5))}–${escapeHtml(entry.ends_at.slice(0, 5))} · ${escapeHtml(entry.venue || 'Venue not set')}</p>
+        ${conflicts.has(entry.id) ? '<p class="form-error">This time overlaps another class in your timetable.</p>' : ''}</div>
+      ${button('delete-timetable-entry', 'Remove', 'button secondary compact-button', `data-entry-id="${escapeHtml(entry.id)}"`)}
+    </article>`).join('') || '<article class="card"><p>Your timetable is empty.</p></article>'}</section>
+  `);
+}
+
+function academicForecastPage(session) {
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Student services</p><h1>Academic Forecast</h1>
+      <p>Estimate a GPA from results you enter. This calculator does not read or change official academic records.</p></section>
+    <form class="card admin-section form" data-form="calculate-gpa">
+      <div class="grid two">${Array.from({ length: 8 }, (_, index) => `<fieldset class="card">
+        <legend>Course ${index + 1}</legend>
+        <label>Credit units<input class="form-control" name="units-${index}" type="number" min="0" max="30" step="1" value="0"></label>
+        <label>Grade point<input class="form-control" name="points-${index}" type="number" min="0" max="5" step="0.01" value="0"></label>
+      </fieldset>`).join('')}</div>
+      <p class="intro">Estimated GPA: <strong data-gpa-result>0.00</strong></p>
+      <div data-form-message></div><button class="button" type="submit">Calculate estimate</button>
+    </form>
+  `);
+}
+
+async function membershipCardPage(session) {
+  return portalLayout(session, 'feature', `<section class="card">
+    <p class="eyebrow">Student services</p><h1 class="page-title">Membership Card</h1>
+    <div class="notice"><strong>Provisional portal profile only.</strong> The admission number has been checked for format, not verified against official UDUS records. This is not an official NACOS or university identity card.</div>
+    <h2>${escapeHtml(session.profile.full_name)}</h2>
+    <p>${escapeHtml(session.profile.admission_number || 'No admission number')}</p>
+    <p>${escapeHtml(session.profile.department || 'Department not set')} · Entry year ${escapeHtml(session.profile.entry_year || 'Not set')}</p>
+  </section>`);
+}
+
+async function leaderboardPage(session) {
+  const { data: leaderboard, error } = await supabase.rpc('get_opt_in_leaderboard', { requested_limit: 20 });
+  if (error) throw error;
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Community</p><h1>Learning Leaderboard</h1>
+      <p>Ranks completed Academy lessons only for approved learners who opt in. No admission number or email is shown.</p></section>
+    <section class="card admin-section"><form class="form" data-form="save-leaderboard-preference">
+      <label><span><input type="checkbox" name="optIn" ${session.profile.leaderboard_opt_in ? 'checked' : ''}> Show my name and Academy lesson count on the leaderboard</span></label>
+      <div data-form-message></div><button class="button secondary" type="submit">Save privacy choice</button>
+    </form></section>
+    <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Rank</th><th>Student (opted in)</th><th>Completed Academy lessons</th></tr></thead>
+      <tbody>${(leaderboard ?? []).map((row) => `<tr><td>${Number(row.rank)}</td><td>${escapeHtml(row.display_name)}</td><td>${Number(row.completed_lessons)}</td></tr>`).join('')
+        || '<tr><td colspan="3">No opted-in learners are listed yet.</td></tr>'}</tbody></table></div>
+  `);
+}
+
+function cbtDraftEditor() {
+  if (!cbtDraft) return '';
+  const questions = cbtDraft.questions.map((question, questionIndex) => `
+    <fieldset class="card admin-section" data-cbt-question>
+      <legend>Question ${questionIndex + 1}</legend>
+      <label>Question text<textarea class="form-control" name="prompt-${questionIndex}" minlength="10" maxlength="1000" rows="3" required>${escapeHtml(question.prompt)}</textarea></label>
+      <div class="grid two">${question.options.map((option, optionIndex) => `
+        <label>Option ${optionIndex + 1}<input class="form-control" name="option-${questionIndex}-${optionIndex}" maxlength="240" value="${escapeHtml(option)}" required></label>
+      `).join('')}</div>
+      <label>Correct answer<select class="form-control" name="correct-${questionIndex}" required>
+        ${question.options.map((option, optionIndex) => `<option value="${optionIndex}" ${question.correctOption === optionIndex ? 'selected' : ''}>Option ${optionIndex + 1}: ${escapeHtml(option)}</option>`).join('')}
+      </select></label>
+      <details><summary>Review source text</summary><p>${escapeHtml(question.sourceExcerpt)}</p></details>
+    </fieldset>
+  `).join('');
+  return `<section class="card admin-section"><h2>Review generated question draft</h2>
+    <p class="notice">Questions were generated locally from extracted PDF text using a free template-based method. Review every question and answer before saving or publishing; this is not AI and may produce weak distractors.</p>
+    <form class="form" data-form="save-cbt-assessment">
+      <label>Assessment title<input class="form-control" name="title" minlength="3" maxlength="160" value="${escapeHtml(cbtDraft.title)}" required></label>
+      <label>Description<textarea class="form-control" name="description" maxlength="1000" rows="3">${escapeHtml(cbtDraft.description)}</textarea></label>
+      <label>Duration in minutes<input class="form-control" name="duration" type="number" min="5" max="180" value="${escapeHtml(cbtDraft.duration)}" required></label>
+      ${questions}
+      <div data-form-message></div><button class="button" type="submit">Save as unpublished draft</button>
+    </form>
+  </section>`;
+}
+
+async function cbtPage(session, attemptId = '') {
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  if (attemptId) {
+    const { data: attempt, error: attemptError } = await supabase.from('cbt_attempts')
+      .select('id, assessment_id, started_at, submitted_at, score, total_questions')
+      .eq('id', attemptId)
+      .maybeSingle();
+    if (attemptError) throw attemptError;
+    if (!attempt) return portalLayout(session, 'feature', '<div class="card"><h1>Attempt not found</h1></div>');
+    const { data: assessment, error: assessmentError } = await supabase.from('cbt_assessments')
+      .select('title, duration_minutes')
+      .eq('id', attempt.assessment_id)
+      .maybeSingle();
+    if (assessmentError) throw assessmentError;
+    if (!assessment) return portalLayout(session, 'feature', '<div class="card"><h1>Assessment is no longer available</h1></div>');
+    if (attempt.submitted_at) {
+      return portalLayout(session, 'feature', `<section class="card"><p class="eyebrow">Assessment complete</p>
+        <h1>${escapeHtml(assessment.title)}</h1>
+        <p class="intro">Your score: <strong>${Number(attempt.score)} / ${Number(attempt.total_questions)}</strong>.</p>
+        ${link('feature', 'Back to CBT assessments', 'button', { slug: 'cbt' })}
+      </section>`);
+    }
+
+    const { data: questions, error: questionError } = await supabase.from('cbt_questions')
+      .select('id, position, prompt, options')
+      .eq('assessment_id', attempt.assessment_id)
+      .order('position');
+    if (questionError) throw questionError;
+    if (!questions?.length) throw new Error('No questions are available for this attempt.');
+    const deadline = new Date(new Date(attempt.started_at).getTime() + Number(assessment.duration_minutes) * 60000).toISOString();
+    return portalLayout(session, 'feature', `
+      <section class="portal-banner"><p class="eyebrow">Timed assessment</p><h1>${escapeHtml(assessment.title)}</h1>
+        <p>Time remaining: <strong data-cbt-deadline="${escapeHtml(deadline)}">Calculating…</strong>. The server enforces the deadline.</p>
+      </section>
+      <form class="form" data-form="submit-cbt-attempt" data-attempt-id="${escapeHtml(attempt.id)}">
+        ${questions.map((question) => `<fieldset class="card admin-section"><legend>Question ${Number(question.position)}</legend>
+          <p>${escapeHtml(question.prompt)}</p>
+          ${(question.options || []).map((option, optionIndex) => `<label><span><input type="radio" name="answer-${escapeHtml(question.id)}" value="${optionIndex}" required> ${escapeHtml(option)}</span></label>`).join('')}
+        </fieldset>`).join('')}
+        <div data-form-message></div><button class="button" type="submit">Submit assessment</button>
+      </form>
+    `);
+  }
+
+  const { data: assessments, error: assessmentsError } = await supabase.from('cbt_assessments')
+    .select('id, title, description, duration_minutes, status, created_at')
+    .order('created_at', { ascending: false });
+  if (assessmentsError) throw assessmentsError;
+  const cards = (assessments ?? []).map((assessment) => `<article class="card request-card">
+    <div><p class="eyebrow">${escapeHtml(assessment.status)} · ${Number(assessment.duration_minutes)} minutes</p>
+      <h2>${escapeHtml(assessment.title)}</h2><p>${escapeHtml(assessment.description || 'No description provided.')}</p>
+    </div>
+    ${assessment.status === 'published'
+      ? button('start-cbt-attempt', 'Start test', 'button', `data-assessment-id="${escapeHtml(assessment.id)}"`)
+      : `<div class="account-actions">
+          ${button('cbt-status', 'Publish', 'button secondary compact-button', `data-assessment-id="${escapeHtml(assessment.id)}" data-next-status="published"`)}
+          ${button('cbt-status', assessment.status === 'archived' ? 'Return to draft' : 'Archive', 'button secondary compact-button', `data-assessment-id="${escapeHtml(assessment.id)}" data-next-status="${assessment.status === 'archived' ? 'draft' : 'archived'}"`)}
+        </div>`}
+  </article>`).join('');
+
+  let sourceForm = '';
+  if (isAdmin) {
+    const { data: pdfResources, error: pdfError } = await supabase.from('campus_resources')
+      .select('id, title, storage_path, status')
+      .ilike('storage_path', '%.pdf')
+      .in('status', ['draft', 'published'])
+      .order('created_at', { ascending: false });
+    if (pdfError) throw pdfError;
+    sourceForm = `<section class="card admin-section"><h2>Generate a CBT draft from a PDF</h2>
+      <p class="form-hint">The browser extracts selectable PDF text and creates editable question drafts without sending files to a paid or external AI service. Scanned images require OCR. A Super Admin must review and publish every test.</p>
+      ${pdfResources?.length ? `<form class="form" data-form="generate-cbt-draft">
+        <label>PDF source<select class="form-control" name="resourceId" required>${pdfResources.map((resource) => `<option value="${escapeHtml(resource.id)}">${escapeHtml(resource.title)} · ${escapeHtml(resource.status)}</option>`).join('')}</select></label>
+        <label>Assessment title<input class="form-control" name="title" minlength="3" maxlength="160" required></label>
+        <label>Description<textarea class="form-control" name="description" maxlength="1000" rows="3"></textarea></label>
+        <label>Duration in minutes<input class="form-control" name="duration" type="number" min="5" max="180" value="30" required></label>
+        <div data-form-message></div><button class="button" type="submit">Extract PDF and generate draft</button>
+      </form>` : '<p>Upload a PDF in the Resource Centre first.</p>'}
+    </section>`;
+  }
+
+  return portalLayout(session, 'feature', `
+    <section class="portal-banner"><p class="eyebrow">Learning</p><h1>Computer-Based Tests</h1>
+      <p>Timed assessments with server-side answer protection and grading.</p></section>
+    ${sourceForm}${cbtDraftEditor()}
+    <section class="request-list">${cards || '<article class="card"><p>No published assessments are available yet.</p></article>'}</section>
+  `);
+}
+
 async function portalFeaturePage(session, slug) {
   const feature = PORTAL_FEATURES.find((item) => item.slug === slug);
   if (!feature) return portalLayout(session, 'feature', '<div class="card"><h1>Campus service not found</h1></div>');
@@ -886,6 +1364,17 @@ async function portalFeaturePage(session, slug) {
     return portalLayout(session, 'feature', `<div class="card"><h1>Menu hidden</h1><p>${escapeHtml(feature.title)} is currently hidden by NACOS administration.</p></div>`);
   }
   if (!hasFeatureAccess(feature, session)) return portalLayout(session, 'feature', `<div class="card"><h1>Access is restricted</h1><p>Your assigned role does not include ${escapeHtml(feature.title)}.</p></div>`);
+  const studentOnlyServices = ['timetable', 'membership'];
+  const admissionRequiredServices = ['forum', 'leaderboard', 'lost-found', 'complaints', 'marketplace'];
+  if (studentOnlyServices.includes(slug)
+      && (!session.roles.includes('Student') || !session.profile.admission_number)) {
+    return portalLayout(session, 'feature', '<div class="card"><h1>Student account required</h1><p>This personal service requires an active student account with an admission number.</p></div>');
+  }
+  if (admissionRequiredServices.includes(slug)
+      && (!session.roles.includes('Student') || !session.profile.admission_number)
+      && !hasAnyRole(session, ['Super Admin'])) {
+    return portalLayout(session, 'feature', '<div class="card"><h1>Student account required</h1><p>This service requires an active student account with an admission number.</p></div>');
+  }
   if (slug === 'student-provisioning') return studentProvisioningPage(session);
   if (slug === 'student-promotions') return studentPromotionsPage(session);
   if (slug === 'academy') return academyHome(session);
@@ -897,6 +1386,18 @@ async function portalFeaturePage(session, slug) {
   if (slug === 'class-groups') return classGroupLinksPage(session);
   if (slug === 'audit-logs') return auditLogsPage(session);
   if (slug === 'portal-menu-settings') return portalMenuSettingsPage(session);
+  if (slug === 'resources') return resourceCentrePage(session);
+  if (slug === 'notifications') return notificationsPage(session);
+  if (slug === 'archive') return resourceCentrePage(session, true);
+  if (slug === 'cbt') return cbtPage(session, new URLSearchParams(location.search).get('attempt') || '');
+  if (slug === 'forum') return communityForumPage(session);
+  if (slug === 'leaderboard') return leaderboardPage(session);
+  if (slug === 'timetable') return studentTimetablePage(session);
+  if (slug === 'academic-forecast') return academicForecastPage(session);
+  if (slug === 'membership') return membershipCardPage(session);
+  if (['lost-found', 'complaints', 'marketplace', 'calendar', 'competitions', 'careers'].includes(slug)) {
+    return studentServiceItemsPage(session, slug);
+  }
   if (slug === 'academy-course-builder') return academyCourseBuilderPage(session);
   if (slug === 'content-management') return homepageEditorPage(session);
   return portalLayout(session, 'feature', `<section class="card">
@@ -1453,10 +1954,12 @@ async function handleSignup(form) {
   if (!supabase) return setMessage(form, backendProblem || 'Supabase is not configured.', true);
   const values = new FormData(form);
   const fullName = String(values.get('fullName') || '').trim();
+  const admissionIdentity = parseAdmissionNumber(values.get('admissionNumber'));
   const email = String(values.get('email') || '').trim();
   const password = String(values.get('password') || '');
   const confirmation = String(values.get('confirmation') || '');
   if (fullName.length < 2 || fullName.length > 120) return setMessage(form, 'Enter a name between 2 and 120 characters.', true);
+  if (!admissionIdentity) return setMessage(form, 'Enter a 10-digit admission number with a supported department code.', true);
   if (password.length < 12) return setMessage(form, 'Use a password with at least 12 characters.', true);
   if (password !== confirmation) return setMessage(form, 'The passwords do not match.', true);
 
@@ -1467,7 +1970,11 @@ async function handleSignup(form) {
       email,
       password,
       options: {
-        data: { full_name: fullName, signup_flow: 'student-portal' },
+        data: {
+          full_name: fullName,
+          signup_flow: 'student-portal',
+          admission_number: admissionIdentity.admissionNumber,
+        },
         emailRedirectTo: `${location.origin}${location.pathname}?page=login`,
       },
     });
@@ -1482,6 +1989,50 @@ async function handleSignup(form) {
   } finally {
     submit.disabled = false;
   }
+}
+
+async function handleClaimAdmissionNumber(form) {
+  const admissionIdentity = parseAdmissionNumber(new FormData(form).get('admissionNumber'));
+  if (!admissionIdentity) throw new Error('Enter a 10-digit admission number with a supported department code.');
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = true;
+  try {
+    const { error } = await supabase.rpc('claim_student_admission_number', {
+      requested_admission_number: admissionIdentity.admissionNumber,
+    });
+    if (error) throw error;
+    await render();
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+async function handleAdminUpdateProfile(form) {
+  const session = await loadPortalSession();
+  if (session.role !== 'Super Admin') throw new Error('Only a Super Admin may edit portal profile details.');
+  const values = new FormData(form);
+  const fullName = String(values.get('fullName') || '').trim();
+  const admissionValue = String(values.get('admissionNumber') || '').trim();
+  const admissionIdentity = admissionValue ? parseAdmissionNumber(admissionValue) : null;
+  const currentLevel = String(values.get('currentLevel') || '');
+  const academicSession = String(values.get('academicSession') || '').trim();
+  const reason = String(values.get('reason') || '').trim();
+  if (fullName.length < 2 || fullName.length > 120) throw new Error('Enter a name between 2 and 120 characters.');
+  if (admissionValue && !admissionIdentity) throw new Error('Enter a valid admission number or leave it blank.');
+  if (currentLevel && !['100', '200', '300', '400', '500'].includes(currentLevel)) throw new Error('Choose a valid student level.');
+  if (academicSession.length > 20) throw new Error('Academic session must be 20 characters or fewer.');
+  if (reason.length < 8 || reason.length > 240) throw new Error('Enter an audit reason between 8 and 240 characters.');
+
+  const { error } = await supabase.rpc('admin_update_portal_profile', {
+    target_user_id: form.dataset.userId,
+    new_full_name: fullName,
+    new_admission_number: admissionIdentity?.admissionNumber || null,
+    new_current_level: currentLevel || null,
+    new_academic_session: academicSession || null,
+    change_reason: reason,
+  });
+  if (error) throw error;
+  await render();
 }
 
 async function handlePasswordResetRequest(form) {
@@ -1830,6 +2381,423 @@ async function handleAssignRole(form) {
   await render();
 }
 
+async function handleSaveResource(form) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may upload campus resources.');
+  const values = new FormData(form);
+  const file = values.get('file');
+  if (!(file instanceof File) || !file.size) throw new Error('Choose a resource file to upload.');
+  if (file.size > 25 * 1024 * 1024) throw new Error('Resource files must be 25 MB or smaller.');
+  const allowedTypes = new Set([
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.ms-powerpoint',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/zip',
+  ]);
+  if (!allowedTypes.has(file.type)) throw new Error('Upload a PDF, Word document, PowerPoint presentation, or ZIP file.');
+  const title = String(values.get('title') || '').trim();
+  const description = String(values.get('description') || '').trim();
+  const category = String(values.get('category') || '');
+  if (title.length < 2 || title.length > 160) throw new Error('Enter a title between 2 and 160 characters.');
+  if (!['Lecture notes', 'Tutorial', 'Practical', 'Past questions', 'NACOS Archive'].includes(category)) {
+    throw new Error('Choose a valid resource category.');
+  }
+
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '-').slice(-100) || 'resource';
+  const storagePath = `${session.user.id}/${crypto.randomUUID()}-${safeName}`;
+  const { error: uploadError } = await supabase.storage
+    .from('nacos-campus-resources')
+    .upload(storagePath, file, { cacheControl: '3600', upsert: false, contentType: file.type });
+  if (uploadError) throw uploadError;
+
+  const { error: recordError } = await supabase.from('campus_resources').insert({
+    title,
+    description,
+    department: String(values.get('department') || '') || null,
+    course_code: String(values.get('courseCode') || '').trim() || null,
+    academic_level: String(values.get('academicLevel') || '') || null,
+    session: String(values.get('session') || '').trim() || null,
+    category,
+    storage_path: storagePath,
+    visibility: String(values.get('visibility') || 'restricted'),
+    status: 'draft',
+    uploaded_by: session.user.id,
+  });
+  if (recordError) {
+    const { error: cleanupError } = await supabase.storage.from('nacos-campus-resources').remove([storagePath]);
+    if (cleanupError) {
+      throw new Error(`The resource record could not be saved (${recordError.message}); uploaded-file cleanup also failed (${cleanupError.message}).`);
+    }
+    throw recordError;
+  }
+  await render();
+  setActionMessage('Resource uploaded as a draft. Publish it when it is ready for students.');
+}
+
+async function updateResourceStatus(resourceId, nextStatus) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may change resource publication.');
+  if (!['draft', 'published', 'archived'].includes(nextStatus)) throw new Error('Choose a valid resource status.');
+  const { data, error } = await supabase.from('campus_resources')
+    .update({ status: nextStatus })
+    .eq('id', resourceId)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error('The resource was not found or could not be updated.');
+  await render();
+  setActionMessage(`Resource status changed to ${nextStatus}.`);
+}
+
+async function broadcastNotification(form) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may send portal announcements.');
+  const values = new FormData(form);
+  const title = String(values.get('title') || '').trim();
+  const body = String(values.get('body') || '').trim();
+  if (title.length < 2 || title.length > 120) throw new Error('Enter a title between 2 and 120 characters.');
+  if (!body.length || body.length > 1000) throw new Error('Enter a message up to 1000 characters.');
+  const { data, error } = await supabase.rpc('admin_broadcast_notification', {
+    notification_title: title,
+    notification_body: body,
+    notification_href: null,
+  });
+  if (error) throw error;
+  await render();
+  setActionMessage(`Notification sent to ${data} active accounts.`);
+}
+
+async function markNotificationRead(notificationId) {
+  const session = await loadPortalSession();
+  const { data, error } = await supabase.from('notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('id', notificationId)
+    .eq('user_id', session.user.id)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error('The notification was not found or does not belong to your account.');
+  await render();
+}
+
+async function createServiceItem(form) {
+  const session = await loadPortalSession();
+  const slug = form.dataset.serviceSlug;
+  const values = new FormData(form);
+  const title = String(values.get('title') || '').trim();
+  const body = String(values.get('body') || '').trim();
+  const category = String(values.get('category') || '').trim();
+  if (title.length < 3 || title.length > 160) throw new Error('Enter a title between 3 and 160 characters.');
+  if (body.length < 10 || body.length > 3000) throw new Error('Enter details between 10 and 3000 characters.');
+
+  const staffManaged = ['calendar', 'competitions', 'careers'].includes(slug);
+  if (staffManaged && !hasAnyRole(session, ['Super Admin'])) {
+    throw new Error('Only a Super Admin may publish official service items.');
+  }
+  if (!staffManaged && (!session.roles.includes('Student') || !session.profile.admission_number)) {
+    throw new Error('An active student account with an admission number is required.');
+  }
+  const startsAtValue = String(values.get('startsAt') || '');
+  const endsAtValue = String(values.get('endsAt') || '');
+  const startsAt = startsAtValue ? new Date(startsAtValue) : null;
+  const endsAt = endsAtValue ? new Date(endsAtValue) : null;
+  if (startsAtValue && Number.isNaN(startsAt.getTime())) throw new Error('Enter a valid start date and time.');
+  if (endsAtValue && Number.isNaN(endsAt.getTime())) throw new Error('Enter a valid end date and time.');
+  if (startsAt && endsAt && endsAt <= startsAt) throw new Error('The end date must be after the start date.');
+
+  const { error } = await supabase.from('student_service_items').insert({
+    service_slug: slug,
+    created_by: session.user.id,
+    title,
+    body,
+    category,
+    location: String(values.get('location') || '').trim() || null,
+    starts_at: startsAt?.toISOString() || null,
+    ends_at: endsAt?.toISOString() || null,
+    status: staffManaged ? 'published' : 'pending',
+  });
+  if (error) throw error;
+  await render();
+  setActionMessage(staffManaged ? 'Service item published.' : 'Your submission was sent to NACOS administrators for review.');
+}
+
+async function updateServiceItemStatus(itemId, nextStatus) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may moderate service items.');
+  if (!['published', 'resolved', 'closed', 'archived'].includes(nextStatus)) throw new Error('Choose a valid item status.');
+  const { data, error } = await supabase.from('student_service_items')
+    .update({ status: nextStatus, updated_at: new Date().toISOString() })
+    .eq('id', itemId)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error('The service item was not found or could not be updated.');
+  await render();
+  setActionMessage(`Service item marked ${nextStatus}.`);
+}
+
+async function createCommunityPost(form) {
+  const session = await loadPortalSession();
+  if (!session.roles.includes('Student') || !session.profile.admission_number) {
+    throw new Error('An active student account with an admission number is required to post.');
+  }
+  const values = new FormData(form);
+  const title = String(values.get('title') || '').trim();
+  const body = String(values.get('body') || '').trim();
+  if (title.length < 5 || title.length > 160) throw new Error('Enter a discussion title between 5 and 160 characters.');
+  if (body.length < 10 || body.length > 5000) throw new Error('Enter a message between 10 and 5000 characters.');
+  const { error } = await supabase.from('community_posts').insert({
+    user_id: session.user.id,
+    title,
+    body,
+    status: 'published',
+  });
+  if (error) throw error;
+  await render();
+}
+
+async function createCommunityComment(form) {
+  const session = await loadPortalSession();
+  if (!session.roles.includes('Student') || !session.profile.admission_number) {
+    throw new Error('An active student account with an admission number is required to reply.');
+  }
+  const body = String(new FormData(form).get('body') || '').trim();
+  if (body.length < 2 || body.length > 2000) throw new Error('Enter a reply between 2 and 2000 characters.');
+  const { error } = await supabase.from('community_comments').insert({
+    post_id: form.dataset.postId,
+    user_id: session.user.id,
+    body,
+  });
+  if (error) throw error;
+  await render();
+}
+
+async function removeCommunityPost(postId) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may remove forum posts.');
+  const { data, error } = await supabase.from('community_posts')
+    .delete()
+    .eq('id', postId)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error('Forum post not found.');
+  await render();
+}
+
+async function saveTimetableEntry(form) {
+  const session = await loadPortalSession();
+  if (!session.roles.includes('Student') || !session.profile.admission_number) {
+    throw new Error('An active student account with an admission number is required.');
+  }
+  const values = new FormData(form);
+  const courseCode = String(values.get('courseCode') || '').trim();
+  const courseTitle = String(values.get('courseTitle') || '').trim();
+  const weekday = Number(values.get('weekday'));
+  const startsAt = String(values.get('startsAt') || '');
+  const endsAt = String(values.get('endsAt') || '');
+  const venue = String(values.get('venue') || '').trim();
+  const academicSession = String(values.get('academicSession') || '').trim();
+  if (!courseCode || courseCode.length > 30 || courseTitle.length < 2 || courseTitle.length > 160) {
+    throw new Error('Enter a valid course code and title.');
+  }
+  if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7 || !/^\d{2}:\d{2}$/.test(startsAt) || !/^\d{2}:\d{2}$/.test(endsAt) || endsAt <= startsAt) {
+    throw new Error('Choose a weekday and ensure the end time is after the start time.');
+  }
+  if (academicSession.length < 4 || academicSession.length > 20 || venue.length > 120) {
+    throw new Error('Enter an academic session and a venue under 120 characters.');
+  }
+  const { error } = await supabase.from('student_timetable_entries').insert({
+    user_id: session.user.id,
+    course_code: courseCode,
+    course_title: courseTitle,
+    weekday,
+    starts_at: startsAt,
+    ends_at: endsAt,
+    venue,
+    academic_session: academicSession,
+  });
+  if (error) throw error;
+  await render();
+  setActionMessage('Class added to your personal timetable.');
+}
+
+async function deleteTimetableEntry(entryId) {
+  const session = await loadPortalSession();
+  const { data, error } = await supabase.from('student_timetable_entries')
+    .delete()
+    .eq('id', entryId)
+    .eq('user_id', session.user.id)
+    .select('id')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error('Timetable entry not found.');
+  await render();
+}
+
+function calculateGpa(form) {
+  const values = new FormData(form);
+  let totalUnits = 0;
+  let weightedPoints = 0;
+  for (let index = 0; index < 8; index += 1) {
+    const units = Number(values.get(`units-${index}`) || 0);
+    const points = Number(values.get(`points-${index}`) || 0);
+    if (!Number.isFinite(units) || units < 0 || units > 30 || !Number.isFinite(points) || points < 0 || points > 5) {
+      throw new Error('Credit units must be 0–30 and grade points must be 0–5.');
+    }
+    if (units > 0) {
+      totalUnits += units;
+      weightedPoints += units * points;
+    }
+  }
+  if (totalUnits === 0) throw new Error('Enter credit units for at least one course.');
+  const output = form.querySelector('[data-gpa-result]');
+  if (output) output.textContent = (weightedPoints / totalUnits).toFixed(2);
+}
+
+async function saveLeaderboardPreference(form) {
+  const session = await loadPortalSession();
+  const optIn = new FormData(form).has('optIn');
+  const { error } = await supabase.from('profiles')
+    .update({ leaderboard_opt_in: optIn })
+    .eq('id', session.user.id);
+  if (error) throw error;
+  await render();
+  setActionMessage(optIn ? 'Your name is now included in the opt-in leaderboard.' : 'You were removed from the leaderboard.');
+}
+
+async function registerForCompetition(itemId) {
+  const session = await loadPortalSession();
+  if (!session.roles.includes('Student') || !session.profile.admission_number) {
+    throw new Error('An active student account with an admission number is required.');
+  }
+  const { error } = await supabase.from('competition_registrations').insert({
+    item_id: itemId,
+    user_id: session.user.id,
+  });
+  if (error) throw error;
+  await render();
+  setActionMessage('You are registered for this competition.');
+}
+
+async function generateCbtDraft(form) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may generate a CBT draft.');
+  const values = new FormData(form);
+  const resourceId = String(values.get('resourceId') || '');
+  const title = String(values.get('title') || '').trim();
+  const description = String(values.get('description') || '').trim();
+  const duration = Number(values.get('duration'));
+  if (title.length < 3 || title.length > 160) throw new Error('Enter an assessment title between 3 and 160 characters.');
+  if (!Number.isInteger(duration) || duration < 5 || duration > 180) throw new Error('Assessment duration must be from 5 to 180 minutes.');
+
+  const { data: resource, error: resourceError } = await supabase.from('campus_resources')
+    .select('id, title, storage_path')
+    .eq('id', resourceId)
+    .maybeSingle();
+  if (resourceError) throw resourceError;
+  if (!resource || !/\.pdf$/i.test(resource.storage_path)) throw new Error('Choose an uploaded PDF resource.');
+  const { data: signedFile, error: signedUrlError } = await supabase.storage
+    .from('nacos-campus-resources')
+    .createSignedUrl(resource.storage_path, 300);
+  if (signedUrlError) throw signedUrlError;
+  const response = await fetch(signedFile.signedUrl);
+  if (!response.ok) throw new Error(`Could not download the source PDF (${response.status}).`);
+  const file = new File([await response.blob()], 'source.pdf', { type: 'application/pdf' });
+  const text = await extractPdfText(file);
+  const questions = createQuestionDrafts(text);
+  if (questions.length < 5) {
+    throw new Error('Fewer than five usable questions could be drafted. Try a longer PDF with selectable text and clear sentences.');
+  }
+  cbtDraft = { resourceId, title, description, duration, questions };
+  await render();
+}
+
+async function saveCbtAssessmentDraft(form) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin']) || !cbtDraft) throw new Error('Generate an assessment draft first.');
+  const values = new FormData(form);
+  const title = String(values.get('title') || '').trim();
+  const description = String(values.get('description') || '').trim();
+  const duration = Number(values.get('duration'));
+  if (title.length < 3 || title.length > 160) throw new Error('Enter an assessment title between 3 and 160 characters.');
+  if (!Number.isInteger(duration) || duration < 5 || duration > 180) throw new Error('Assessment duration must be from 5 to 180 minutes.');
+
+  const questions = [...form.querySelectorAll('[data-cbt-question]')].map((fieldset, questionIndex) => {
+    const prompt = String(values.get(`prompt-${questionIndex}`) || '').trim();
+    const options = [0, 1, 2, 3].map((optionIndex) => String(values.get(`option-${questionIndex}-${optionIndex}`) || '').trim());
+    const correctOption = Number(values.get(`correct-${questionIndex}`));
+    if (prompt.length < 10 || prompt.length > 1000) throw new Error(`Question ${questionIndex + 1} needs text between 10 and 1000 characters.`);
+    if (options.some((option) => !option || option.length > 240)) throw new Error(`Question ${questionIndex + 1} needs four options of 1–240 characters.`);
+    if (new Set(options.map((option) => option.toLowerCase())).size !== 4) throw new Error(`Question ${questionIndex + 1} must have four different options.`);
+    if (!Number.isInteger(correctOption) || correctOption < 0 || correctOption > 3) throw new Error(`Choose the correct option for question ${questionIndex + 1}.`);
+    return { prompt, options, correctOption };
+  });
+  if (questions.length < 5 || questions.length > 40) throw new Error('A CBT draft needs between 5 and 40 questions.');
+
+  const { error } = await supabase.rpc('admin_save_cbt_draft', {
+    assessment_title: title,
+    assessment_description: description,
+    source_resource_id: cbtDraft.resourceId,
+    duration_minutes: duration,
+    question_data: questions,
+  });
+  if (error) throw error;
+  cbtDraft = null;
+  await render();
+  setActionMessage('CBT saved as a draft. Review it and publish when ready.');
+}
+
+async function setCbtAssessmentStatus(assessmentId, nextStatus) {
+  const session = await loadPortalSession();
+  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may change CBT assessment status.');
+  const { error } = await supabase.rpc('admin_set_cbt_assessment_status', {
+    target_assessment_id: assessmentId,
+    next_status: nextStatus,
+  });
+  if (error) throw error;
+  await render();
+  setActionMessage(`CBT assessment status changed to ${nextStatus}.`);
+}
+
+async function startCbtAttempt(assessmentId) {
+  const { data: attemptId, error } = await supabase.rpc('start_cbt_attempt', {
+    target_assessment_id: assessmentId,
+  });
+  if (error) throw error;
+  navigate('feature', { slug: 'cbt', attempt: attemptId });
+}
+
+async function submitCbtAttempt(form) {
+  const session = await loadPortalSession();
+  if (!session.roles.includes('Student')) throw new Error('Only an enrolled student can submit this assessment.');
+  const values = new FormData(form);
+  const answers = [];
+  for (const [name, selectedOption] of values.entries()) {
+    if (!name.startsWith('answer-')) continue;
+    answers.push({ questionId: name.slice('answer-'.length), selectedOption: Number(selectedOption) });
+  }
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = true;
+  form.dataset.submitting = 'true';
+  try {
+    const { data, error } = await supabase.rpc('submit_cbt_attempt', {
+      target_attempt_id: form.dataset.attemptId,
+      answer_data: answers,
+    });
+    if (error) throw error;
+    await render();
+    setActionMessage(data.expired
+      ? 'Time expired. Your attempt was submitted with a score of 0.'
+      : `Assessment submitted. Score: ${data.score} / ${data.total}.`);
+  } finally {
+    submit.disabled = false;
+    delete form.dataset.submitting;
+  }
+}
+
 async function changeAccountStatus(userId, nextStatus) {
   const session = await loadPortalSession();
   if (session.role !== 'Super Admin') throw new Error('Only a Super Admin may change account status.');
@@ -2007,6 +2975,10 @@ async function handleQuiz(form) {
 async function render() {
   const { page, params } = currentRoute();
   document.title = page === 'home' ? 'NACOS UDUS Digital Campus' : `${page.replaceAll('-', ' ')} · NACOS UDUS`;
+  if (cbtCountdownTimer) {
+    clearInterval(cbtCountdownTimer);
+    cbtCountdownTimer = null;
+  }
   app.innerHTML = '<main class="loading-screen" aria-live="polite">Loading…</main>';
 
   if (['portal', 'profile', 'feature', 'academy', 'track', 'lesson', 'course-module', 'course-checkpoint'].includes(page)) {
@@ -2014,6 +2986,10 @@ async function render() {
       const session = await loadPortalSession();
       if (!session) {
         navigate('login');
+        return;
+      }
+      if (session.requiresAdmission) {
+        app.innerHTML = admissionNumberPage(session);
         return;
       }
       await loadPortalMenuVisibility();
@@ -2049,7 +3025,33 @@ async function render() {
   else if (PUBLIC_PAGES[page]) html = publicContentPage(page);
   else html = notFoundPage();
 
-  if (typeof html === 'string') app.innerHTML = html;
+  if (typeof html === 'string') {
+    app.innerHTML = html;
+    startCbtCountdown();
+  }
+}
+
+function startCbtCountdown() {
+  const display = document.querySelector('[data-cbt-deadline]');
+  if (!display) return;
+  const deadline = new Date(display.dataset.cbtDeadline).getTime();
+  const update = () => {
+    const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    const minutes = Math.floor(remaining / 60);
+    const seconds = String(remaining % 60).padStart(2, '0');
+    display.textContent = `${minutes}:${seconds}`;
+    if (remaining === 0) {
+      clearInterval(cbtCountdownTimer);
+      cbtCountdownTimer = null;
+      const form = document.querySelector('form[data-form="submit-cbt-attempt"]');
+      if (form && form.dataset.submitting !== 'true') {
+        form.noValidate = true;
+        form.requestSubmit();
+      }
+    }
+  };
+  update();
+  if (deadline > Date.now()) cbtCountdownTimer = setInterval(update, 1000);
 }
 
 function navigate(page, values = {}) {
@@ -2095,6 +3097,30 @@ app.addEventListener('click', async (event) => {
       if (window.confirm(`Change this account to ${nextStatus}?`)) {
         await changeAccountStatus(target.dataset.userId, nextStatus);
       }
+    } else if (action === 'resource-status') {
+      const target = event.target.closest('[data-resource-id]');
+      await updateResourceStatus(target.dataset.resourceId, target.dataset.nextStatus);
+    } else if (action === 'mark-notification-read') {
+      const notificationId = event.target.closest('[data-notification-id]')?.dataset.notificationId;
+      if (notificationId) await markNotificationRead(notificationId);
+    } else if (action === 'start-cbt-attempt') {
+      const assessmentId = event.target.closest('[data-assessment-id]')?.dataset.assessmentId;
+      if (assessmentId) await startCbtAttempt(assessmentId);
+    } else if (action === 'cbt-status') {
+      const target = event.target.closest('[data-assessment-id]');
+      await setCbtAssessmentStatus(target.dataset.assessmentId, target.dataset.nextStatus);
+    } else if (action === 'service-item-status') {
+      const target = event.target.closest('[data-item-id]');
+      await updateServiceItemStatus(target.dataset.itemId, target.dataset.nextStatus);
+    } else if (action === 'register-competition') {
+      const itemId = event.target.closest('[data-item-id]')?.dataset.itemId;
+      if (itemId) await registerForCompetition(itemId);
+    } else if (action === 'delete-timetable-entry') {
+      const entryId = event.target.closest('[data-entry-id]')?.dataset.entryId;
+      if (entryId && window.confirm('Remove this class from your personal timetable?')) await deleteTimetableEntry(entryId);
+    } else if (action === 'remove-community-post') {
+      const postId = event.target.closest('[data-post-id]')?.dataset.postId;
+      if (postId && window.confirm('Remove this forum post and its replies?')) await removeCommunityPost(postId);
     } else if (action === 'send-password-reset') {
       const target = event.target.closest('[data-user-id]');
       if (target && window.confirm(`Send a password reset email to ${target.dataset.userName}?`)) {
@@ -2165,6 +3191,15 @@ app.addEventListener('input', (event) => {
     const summary = module?.querySelector('summary');
     if (summary) summary.textContent = `Module ${Number(module.dataset.moduleIndex) + 1}: ${event.target.value || 'Add a module title'}`;
   }
+  if (event.target.closest('form[data-form="calculate-gpa"]')) {
+    try {
+      calculateGpa(event.target.closest('form'));
+      event.target.closest('form').querySelector('[data-form-message]').innerHTML = '';
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'GPA could not be calculated.';
+      event.target.closest('form').querySelector('[data-form-message]').innerHTML = `<p class="form-error" role="alert">${escapeHtml(message)}</p>`;
+    }
+  }
 });
 
 app.addEventListener('submit', async (event) => {
@@ -2177,6 +3212,19 @@ app.addEventListener('submit', async (event) => {
       signup: handleSignup,
       'password-reset-request': handlePasswordResetRequest,
       'password-update': handlePasswordUpdate,
+      'claim-admission-number': handleClaimAdmissionNumber,
+      'admin-update-profile': handleAdminUpdateProfile,
+      'community-post': createCommunityPost,
+      'community-comment': createCommunityComment,
+      'create-service-item': createServiceItem,
+      'save-timetable-entry': saveTimetableEntry,
+      'calculate-gpa': (form) => calculateGpa(form),
+      'save-leaderboard-preference': saveLeaderboardPreference,
+      'save-resource': handleSaveResource,
+      'broadcast-notification': broadcastNotification,
+      'save-cbt-assessment': saveCbtAssessmentDraft,
+      'generate-cbt-draft': generateCbtDraft,
+      'submit-cbt-attempt': submitCbtAttempt,
       'provision-student': handleProvisionStudent,
       'promote-student-cohort': handlePromoteStudentCohort,
       'invite-super-admin': (form) => handlePortalInvitation(form, 'super-admin'),

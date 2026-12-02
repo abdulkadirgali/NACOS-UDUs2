@@ -5,9 +5,9 @@
 
 do $$
 declare
-  initial_admin_id uuid := '00000000-0000-0000-0000-000000000000';
-  initial_admin_name text := 'REPLACE WITH THE ADMINISTRATOR NAME';
-  initial_admin_email text := 'REPLACE WITH THE CONFIRMED AUTH EMAIL';
+  initial_admin_id uuid := '1af874f8-76dd-451e-9a8e-b950117c3303';
+  initial_admin_name text := 'Abdulkadir Gali';
+  initial_admin_email text := 'abdulkadir.gali.n@gmail.com';
 begin
   if initial_admin_id = '00000000-0000-0000-0000-000000000000'
      or initial_admin_name = 'REPLACE WITH THE ADMINISTRATOR NAME'

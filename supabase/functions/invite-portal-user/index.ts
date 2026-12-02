@@ -100,7 +100,7 @@ Deno.serve(async (request) => {
   if (!siteUrl) return respond(500, { error: "Set SITE_URL before sending invitations." });
   const { data: invitation, error: inviteError } = await admin.auth.admin.inviteUserByEmail(email, {
     data: {
-      signup_flow: "student-portal",
+      signup_flow: "portal-invitation",
       full_name: fullName,
       academy_account_type: inviteType === "academy-external" ? "external-learner" : "nacos-administrator",
     },
@@ -109,22 +109,52 @@ Deno.serve(async (request) => {
   if (inviteError) return respond(400, { error: inviteError.message });
   if (!invitation.user) return respond(500, { error: "Supabase did not return the invited account." });
 
-  if (inviteType === "super-admin") {
-    const { error: roleError } = await admin.from("user_roles").insert({
-      user_id: invitation.user.id,
-      role: "Super Admin",
-      assigned_by: identity.user.id,
-      assignment_reason: "Invited as an additional Super Admin",
-    });
-    if (roleError) {
-      const { error: cleanupError } = await admin.auth.admin.deleteUser(invitation.user.id);
-      if (cleanupError) {
-        return respond(500, {
-          error: `The invitation was created but the Super Admin role could not be assigned (${roleError.message}); account cleanup also failed (${cleanupError.message}).`,
-        });
-      }
-      return respond(500, { error: `The role could not be assigned; the incomplete invitation was removed (${roleError.message}).` });
+  const portalAccountType = inviteType === "academy-external" ? "external-learner" : "nacos-administrator";
+  const { error: metadataError } = await admin.auth.admin.updateUserById(invitation.user.id, {
+    app_metadata: { portal_account_type: portalAccountType },
+  });
+  if (metadataError) {
+    const { error: cleanupError } = await admin.auth.admin.deleteUser(invitation.user.id);
+    if (cleanupError) {
+      return respond(500, {
+        error: `The invitation trust metadata could not be set (${metadataError.message}); account cleanup also failed (${cleanupError.message}).`,
+      });
     }
+    return respond(500, { error: `The invitation could not be secured and was removed (${metadataError.message}).` });
+  }
+
+  const { error: profileError } = await admin.from("profiles").insert({
+    id: invitation.user.id,
+    full_name: fullName,
+    account_status: "active",
+    academy_approved: false,
+  });
+  if (profileError) {
+    const { error: cleanupError } = await admin.auth.admin.deleteUser(invitation.user.id);
+    if (cleanupError) {
+      return respond(500, {
+        error: `The invitation profile could not be created (${profileError.message}); account cleanup also failed (${cleanupError.message}).`,
+      });
+    }
+    return respond(500, { error: `The invitation profile could not be created and the account was removed (${profileError.message}).` });
+  }
+
+  const { error: roleError } = await admin.from("user_roles").insert({
+    user_id: invitation.user.id,
+    role: inviteType === "super-admin" ? "Super Admin" : "Student",
+    assigned_by: identity.user.id,
+    assignment_reason: inviteType === "super-admin"
+      ? "Invited as an additional Super Admin"
+      : "Invited as an external Academy learner",
+  });
+  if (roleError) {
+    const { error: cleanupError } = await admin.auth.admin.deleteUser(invitation.user.id);
+    if (cleanupError) {
+      return respond(500, {
+        error: `The invited role could not be assigned (${roleError.message}); account cleanup also failed (${cleanupError.message}).`,
+      });
+    }
+    return respond(500, { error: `The invited role could not be assigned and the account was removed (${roleError.message}).` });
   }
 
   const { error: auditError } = await admin.from("security_events").insert({

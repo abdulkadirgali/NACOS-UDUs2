@@ -4,11 +4,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+const pdfJsAssets = new Map([
+  ['public/vendor/pdfjs/pdf.min.mjs', path.join(root, 'node_modules', 'pdfjs-dist', 'build', 'pdf.min.mjs')],
+  ['public/vendor/pdfjs/pdf.worker.min.mjs', path.join(root, 'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.mjs')],
+]);
 const types = {
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
   '.ico': 'image/x-icon',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
@@ -31,7 +36,7 @@ export function createStaticServer() {
     }
 
     const relativePath = requestedPath === '/' ? 'index.html' : requestedPath.replace(/^\/+/, '');
-    const filePath = path.resolve(root, relativePath);
+    const filePath = pdfJsAssets.get(relativePath) ?? path.resolve(root, relativePath);
     if (filePath !== root && !filePath.startsWith(`${root}${path.sep}`)) {
       response.writeHead(403).end('Forbidden');
       return;
@@ -40,7 +45,8 @@ export function createStaticServer() {
     const jsRoot = path.join(root, 'js');
     const publicRoot = path.join(root, 'public');
     const isWithin = (directory) => filePath.startsWith(`${directory}${path.sep}`);
-    const isPublicFile = [path.join(root, 'index.html'), path.join(root, 'styles.css')].includes(filePath)
+    const isPublicFile = pdfJsAssets.has(relativePath)
+      || [path.join(root, 'index.html'), path.join(root, 'styles.css')].includes(filePath)
       || isWithin(jsRoot)
       || isWithin(publicRoot);
     if (!isPublicFile) {
