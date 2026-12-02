@@ -39,6 +39,7 @@ npm test
    - `supabase/migrations/20261202060000_academy_application_and_menu_visibility.sql`
    - `supabase/migrations/20261202070000_admission_gate_and_profile_admin.sql`
    - `supabase/migrations/20261202080000_community_and_student_services.sql`
+   - `supabase/migrations/20261202090000_executive_council_and_21day_academy.sql`
 
    Review the SQL and use a new or authorized project. Do not apply it to a production database without approval and a backup.
 4. In **Authentication → URL Configuration**, set the Site URL to your final HTTPS website address and add its redirect pattern, for example `https://YOUR_SITE/*`. Keep email confirmation enabled. Configure an SMTP provider and signup abuse controls before inviting the wider student body.
@@ -88,7 +89,9 @@ This project is a static HTML/CSS/JavaScript site; `server.mjs` is only for loca
 - Forum access and student submissions require an active Student account with a format-valid admission number. Calendar, competition and career entries are published by Super Admins. Complaints are private to the submitter and Super Admins; marketplace entries have no payment processing or in-app messaging.
 - Timetables and academic forecasts are personal planning aids. The forecast calculator uses values entered by the learner and is not an official grade report. The membership view is explicitly provisional because the portal does not verify admission identities against UDUS systems.
 - Leaderboard participation is opt-in and displays only a learner’s name and completed Academy lesson count. Turning opt-in off removes the learner from results.
-- Academy directors can save course drafts and publish courses only after completing 20–30 modules. Each module requires lesson content, practical work and a knowledge-check question; five-module checkpoints require 70% to progress.
+- The Executive Council migration seeds 16 ordered offices with duties. Per-office grants are limited to existing capabilities; the Software and Academic Affairs director offices use the existing `academy.courses.manage` and `academy.enrollments.review` permission keys. Audit-log access, password-reset delegation, finance, welfare and other office-specific permissions are not granted by this seed because the current portal does not implement those authorization workflows.
+- Every built-in Academy course is a 24-module, three-week track with eight modules per week and 24 hours of module study estimates, plus three weekly checkpoints. Lessons include objectives, detailed instruction, local practical labs and four scenario-based knowledge-check questions per module. Learners need 70% to record a module or pass a weekly checkpoint; each checkpoint unlocks the following week.
+- Academy Directors can create authored courses with 21–30 modules (7–10 per week), totaling 21–30 estimated module-study hours. Publishing requires week and study-time metadata, 3–4 objectives, long-form lesson content, a 30–45 minute lab, key takeaways and at least three complete knowledge-check questions per module. Weekly checkpoints require 70% to progress.
 - Class attendance and polls are not included. Services not yet implemented remain inactive even when their menus are shown.
 - The Academy’s client-side scores and progress are learning aids, not secure formal examinations or a basis for certificates or official records.
 - No live Supabase project is configured in this checkout. Complete the setup above and test real roles, email delivery, RLS and Edge Functions in an authorized project before collecting real student information.

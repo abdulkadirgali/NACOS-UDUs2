@@ -1,7 +1,7 @@
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
 import { parseAdmissionNumber } from './data/admission.js';
 import { createQuestionDrafts, extractPdfText } from './data/pdfQuestions.js';
-import { LESSONS, TRACKS } from './data/courses.js';
+import { ACADEMY_WEEKS, LESSONS, TRACKS } from './data/courses.js';
 import { isPortalFeatureVisible, PORTAL_FEATURES, PORTAL_ROLES } from './data/portal.js';
 import { PUBLIC_PAGES } from './data/publicSite.js';
 
@@ -163,8 +163,8 @@ async function executiveDirectoryPage() {
   if (!supabase) return publicContentPage('executives');
 
   const { data: executives, error } = await supabase.from('public_executive_directory')
-    .select('id, title, holder_full_name, photo_path')
-    .order('display_order')
+    .select('id, title, holder_full_name, photo_path, duties, rank_order')
+    .order('rank_order', { ascending: true })
     .order('title');
   if (error) {
     return `${publicHeader()}<main class="page container"><p class="eyebrow">${escapeHtml(page.label)}</p><h1 class="page-title">${escapeHtml(page.title)}</h1><p class="form-error" role="alert">The approved leadership directory could not be loaded: ${escapeHtml(error.message)}</p></main>${publicFooter()}`;
@@ -175,7 +175,9 @@ async function executiveDirectoryPage() {
       : '';
     return `<article class="card executive-card">
       ${photo ? `<img class="executive-photo" src="${escapeHtml(photo)}" alt="Photo of ${escapeHtml(executive.holder_full_name)}" loading="lazy">` : '<div class="executive-photo executive-photo-empty" aria-hidden="true">NACOS</div>'}
+      <span class="badge">Rank ${Number(executive.rank_order)}</span>
       <h2>${escapeHtml(executive.holder_full_name)}</h2><p class="executive-rank">${escapeHtml(executive.title)}</p>
+      ${executive.duties ? `<p>${escapeHtml(executive.duties)}</p>` : ''}
     </article>`;
   }).join('');
   return `${publicHeader()}<main class="page container">
@@ -264,7 +266,7 @@ async function loadPortalSession() {
       .eq('id', authData.user.id).maybeSingle(),
     supabase.from('user_roles').select('role').eq('user_id', authData.user.id),
     supabase.from('executive_positions')
-      .select('can_manage_homepage, can_invite_academy_learners, can_appoint_class_reps')
+      .select('title, can_manage_homepage, can_invite_academy_learners, can_appoint_class_reps')
       .eq('holder_user_id', authData.user.id).eq('is_active', true),
   ]);
   if (profileResult.error) throw profileResult.error;
@@ -280,6 +282,11 @@ async function loadPortalSession() {
     'Software Director',
     'Assistant Software Director',
   ].some((privilegedRole) => assignedRoles.includes(privilegedRole));
+  const academyDirectorTitles = [
+    'Director of Software / Technical Director',
+    'Director of Academic Affairs / Research & Innovation',
+  ];
+  const hasAcademyDirectorOffice = executivePositions.some((position) => academyDirectorTitles.includes(position.title));
   const executiveRole = ['Super Admin', 'NACOS Executive', 'Software Director', 'Assistant Software Director']
     .find((candidate) => assignedRoles.includes(candidate));
   const role = executiveRole
@@ -302,6 +309,10 @@ async function loadPortalSession() {
         || executivePositions.some((position) => position.can_invite_academy_learners),
       appointClassReps: assignedRoles.includes('Super Admin')
         || executivePositions.some((position) => position.can_appoint_class_reps),
+      manageAcademyCourses: ['Super Admin', 'Software Director', 'Assistant Software Director'].some((assignedRole) => assignedRoles.includes(assignedRole))
+        || hasAcademyDirectorOffice,
+      reviewAcademyApplications: ['Super Admin', 'Software Director', 'Assistant Software Director'].some((assignedRole) => assignedRoles.includes(assignedRole))
+        || hasAcademyDirectorOffice,
     },
   };
 }
@@ -323,6 +334,14 @@ function admissionNumberPage(session) {
 function hasFeatureAccess(feature, session) {
   const role = typeof session === 'string' ? session : session.role;
   if (role === 'Super Admin') return true;
+  if (typeof session !== 'string') {
+    if (feature.slug === 'academy-admin') return Boolean(session.capabilities?.reviewAcademyApplications);
+    if (feature.slug === 'academy-course-builder') return Boolean(session.capabilities?.manageAcademyCourses);
+    if (feature.slug === 'academy') {
+      return Boolean(session.capabilities?.manageAcademyCourses || session.capabilities?.reviewAcademyApplications)
+        || session.roles.includes('Student');
+    }
+  }
   const roleAccess = feature.roles.includes(role)
     || (typeof session !== 'string' && session.roles.some((assignedRole) => feature.roles.includes(assignedRole)));
   if (!roleAccess) return false;
@@ -351,7 +370,7 @@ function portalNav(session, activePage) {
   const features = PORTAL_FEATURES.filter((feature) =>
     hasFeatureAccess(feature, session)
     && isPortalMenuVisible(feature, session)
-    && (feature.slug !== 'academy' || hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director']) || (session.roles.includes('Student') && session.profile.academy_approved)),
+    && (feature.slug !== 'academy' || session.capabilities.manageAcademyCourses || session.capabilities.reviewAcademyApplications || (session.roles.includes('Student') && session.profile.academy_approved)),
   );
   const groups = [...new Set(features.map((feature) => feature.group))];
   const featureLink = (feature) => {
@@ -460,7 +479,7 @@ async function portalDashboard(session) {
     : '';
 
   const cards = features.filter((feature) =>
-    feature.slug !== 'academy' || hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director']) || (isStudent && profile.academy_approved),
+    feature.slug !== 'academy' || session.capabilities.manageAcademyCourses || session.capabilities.reviewAcademyApplications || (isStudent && profile.academy_approved),
   )
     .map((feature) => {
       const target = feature.slug === 'academy' ? pageUrl('academy') : pageUrl('feature', { slug: feature.slug });
@@ -663,7 +682,8 @@ function renderExecutivePositionForm(position, profiles) {
     <label>Position title<input class="form-control" name="title" value="${escapeHtml(position?.title || '')}" minlength="2" maxlength="100" required></label>
     <label>Office holder<select class="form-control" name="holderUserId" required><option value="">Select an active account</option>${profileOptions}</select></label>
     <label>Public display name<input class="form-control" name="holderFullName" value="${escapeHtml(position?.holder_full_name || '')}" minlength="2" maxlength="120" required></label>
-    <label>Display order<input class="form-control" name="displayOrder" type="number" min="0" max="999" value="${escapeHtml(position?.display_order ?? 0)}" required></label>
+    <label>Rank order<input class="form-control" name="rankOrder" type="number" min="1" max="999" value="${escapeHtml(position?.rank_order ?? position?.display_order ?? 1)}" required></label>
+    <label>Office duties<textarea class="form-control" name="duties" rows="3" maxlength="1200" required>${escapeHtml(position?.duties || '')}</textarea></label>
     <label>Portrait (JPG, PNG or WebP; maximum 5 MB)<input class="form-control" name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>
     <fieldset class="capability-list"><legend>Delegated executive capabilities (Super Admin controlled)</legend>
       <label><input type="checkbox" name="canManageHomepage" ${checked('can_manage_homepage')}> Manage homepage text</label>
@@ -682,8 +702,8 @@ async function executivePositionsPage(session) {
   const [profilesResult, positionsResult] = await Promise.all([
     supabase.from('profiles').select('id, full_name').eq('account_status', 'active').order('full_name'),
     supabase.from('executive_positions')
-      .select('id, title, holder_user_id, holder_full_name, photo_path, display_order, is_active, can_manage_homepage, can_invite_academy_learners, can_appoint_class_reps')
-      .order('display_order').order('title'),
+      .select('id, title, holder_user_id, holder_full_name, photo_path, display_order, rank_order, duties, is_active, can_manage_homepage, can_invite_academy_learners, can_appoint_class_reps')
+      .order('rank_order', { ascending: true }).order('title', { ascending: true }),
   ]);
   if (profilesResult.error) throw profilesResult.error;
   if (positionsResult.error) throw positionsResult.error;
@@ -691,7 +711,7 @@ async function executivePositionsPage(session) {
   const profiles = profilesResult.data ?? [];
   const positions = positionsResult.data ?? [];
   const cards = positions.map((position) => `<article class="card admin-section">
-    <div class="split"><div><p class="eyebrow">${position.is_active ? 'Active position' : 'Removed position'}</p><h2>${escapeHtml(position.title)}</h2><p>${escapeHtml(position.holder_full_name || 'No current office holder')}</p></div>
+    <div class="split"><div><p class="eyebrow">${position.is_active ? `Rank ${Number(position.rank_order)}` : 'Removed position'}</p><h2>${escapeHtml(position.title)}</h2><p>${escapeHtml(position.holder_full_name || 'No current office holder')}</p><p>${escapeHtml(position.duties || 'No duties recorded.')}</p></div>
       <span class="status-chip ${position.is_active ? 'status-active' : 'status-warning'}">${position.is_active ? 'Active' : 'Inactive'}</span>
     </div>
     ${position.is_active ? renderExecutivePositionForm(position, profiles) : '<p class="form-hint">This position was removed from the active directory and retained for history.</p>'}
@@ -701,6 +721,7 @@ async function executivePositionsPage(session) {
     <section class="portal-banner"><p class="eyebrow">Super Admin controls</p><h1>Executive positions</h1>
       <p>Create official NACOS UDUS offices, appoint account holders, upload portraits and delegate only the specific capabilities they need.</p>
       <p>These office titles are managed here; creating or removing a position does not change anyone’s student admission record.</p>
+      <p class="form-hint">Only the existing homepage, Academy-invitation, and class-representative capability flags are assignable here. Office duties do not grant audit-log, password-reset, finance, welfare, menu, or Academy Director permissions that the current per-office permission model does not provide.</p>
     </section>
     <section class="card admin-section"><h2>Add a position</h2>
       ${profiles.length ? renderExecutivePositionForm(null, profiles) : '<p>Create an active portal account before appointing an office holder.</p>'}
@@ -858,7 +879,7 @@ async function auditLogsPage(session) {
 }
 
 async function academyAdminPage(session) {
-  if (!hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director'])) {
+  if (!session.capabilities.reviewAcademyApplications) {
     return portalLayout(session, 'feature', '<div class="card"><h1>Access restricted</h1></div>');
   }
   const { data: requests, error } = await supabase.from('academy_enrollments')
@@ -1408,18 +1429,49 @@ async function portalFeaturePage(session, slug) {
   </section>`);
 }
 
+function authorCourseWeek(module, index) {
+  const savedWeek = Number(module.week);
+  return savedWeek >= 1 && savedWeek <= 3 ? savedWeek : Math.min(3, Math.floor(index / 7) + 1);
+}
+
+function authorCourseQuiz(module) {
+  if (Array.isArray(module.quiz)) return module.quiz;
+  return module.question
+    ? [{
+        question: module.question,
+        options: module.options || [],
+        correctIndex: module.correctIndex,
+        explanation: module.explanation || '',
+      }]
+    : [];
+}
+
+function authorCourseQuestionEditor(question = {}, questionIndex = 0) {
+  const options = Array.isArray(question.options) ? question.options : [];
+  return `<fieldset class="course-question-editor" data-course-question>
+    <legend>Scenario question ${questionIndex + 1}</legend>
+    <label>Question<textarea class="form-control" name="quizQuestion${questionIndex}" rows="2" maxlength="1000" placeholder="Describe a realistic scenario and ask learners to choose the best response.">${escapeHtml(question.question || '')}</textarea></label>
+    <div class="grid two course-options">${[0, 1, 2, 3].map((optionIndex) => `<label>Answer ${String.fromCharCode(65 + optionIndex)}<input class="form-control" name="quizOption${questionIndex}_${optionIndex}" maxlength="240" value="${escapeHtml(options[optionIndex] || '')}"></label>`).join('')}</div>
+    <label>Correct answer<select class="form-control" name="quizCorrectIndex${questionIndex}">${[0, 1, 2, 3].map((optionIndex) => `<option value="${optionIndex}" ${Number(question.correctIndex) === optionIndex ? 'selected' : ''}>${String.fromCharCode(65 + optionIndex)}</option>`).join('')}</select></label>
+    <label>Answer explanation<textarea class="form-control" name="quizExplanation${questionIndex}" rows="2" maxlength="600" placeholder="Explain the reasoning and why the alternatives are less suitable.">${escapeHtml(question.explanation || '')}</textarea></label>
+  </fieldset>`;
+}
+
 function authorCourseModuleEditor(module = {}, index = 0) {
-  const options = Array.isArray(module.options) ? module.options : [];
+  const legacyQuiz = authorCourseQuiz(module);
+  const quiz = Array.from({ length: 3 }, (_, questionIndex) => legacyQuiz[questionIndex] || {});
+  const objectives = Array.isArray(module.objectives) ? module.objectives.join('\n') : '';
   return `<details class="course-module-editor" data-course-module data-module-index="${index}" ${index === 0 ? 'open' : ''}>
-    <summary>Module ${index + 1}: ${escapeHtml(module.title || 'Add a module title')}</summary>
+    <summary>Week ${authorCourseWeek(module, index)} · Module ${index + 1}: ${escapeHtml(module.title || 'Add a module title')}</summary>
     <div class="course-module-fields">
-      <label>Module title<input class="form-control" name="moduleTitle" maxlength="120" value="${escapeHtml(module.title || '')}" placeholder="For example: Variables and Data Types"></label>
-      <label>Lesson content<textarea class="form-control" name="moduleContent" rows="7" placeholder="Explain the concepts, show examples and describe the key ideas. At least 120 characters are required before publishing.">${escapeHtml(module.content || '')}</textarea></label>
-      <label>Hands-on practice<textarea class="form-control" name="modulePractice" rows="4" placeholder="Give learners a specific task to complete after studying this module.">${escapeHtml(module.practice || '')}</textarea></label>
-      <label>Knowledge-check question<input class="form-control" name="moduleQuestion" maxlength="500" value="${escapeHtml(module.question || '')}" placeholder="Write one question about this module"></label>
-      <div class="grid two course-options">${[0, 1, 2, 3].map((optionIndex) => `<label>Answer ${String.fromCharCode(65 + optionIndex)}<input class="form-control" name="moduleOption${optionIndex}" maxlength="240" value="${escapeHtml(options[optionIndex] || '')}"></label>`).join('')}</div>
-      <label>Correct answer<select class="form-control" name="moduleCorrectIndex">${[0, 1, 2, 3].map((optionIndex) => `<option value="${optionIndex}" ${Number(module.correctIndex) === optionIndex ? 'selected' : ''}>${String.fromCharCode(65 + optionIndex)}</option>`).join('')}</select></label>
-      <label>Answer explanation<textarea class="form-control" name="moduleExplanation" rows="2" maxlength="600" placeholder="Explain why the selected answer is correct.">${escapeHtml(module.explanation || '')}</textarea></label>
+      <label>Week<select class="form-control" name="moduleWeek" required>${[1, 2, 3].map((week) => `<option value="${week}" ${authorCourseWeek(module, index) === week ? 'selected' : ''}>Week ${week}: ${escapeHtml(ACADEMY_WEEKS[week - 1].title)}</option>`).join('')}</select></label>
+      <label>Estimated study time (60-90 minutes)<input class="form-control" name="moduleEstimatedMinutes" type="number" min="60" max="90" value="${escapeHtml(module.estimatedMinutes || 75)}" required></label>
+      <label>Module title<input class="form-control" name="moduleTitle" maxlength="120" value="${escapeHtml(module.title || '')}" placeholder="For example: Variables and Data Types" required></label>
+      <label>Learning objectives (one per line; 3-4 required)<textarea class="form-control" name="moduleObjectives" rows="4" placeholder="State observable outcomes learners can demonstrate.">${escapeHtml(objectives)}</textarea></label>
+      <label>Lesson content (at least four paragraphs, 600 characters and one fenced code/CLI example)<textarea class="form-control" name="moduleContent" rows="12" placeholder="Use blank lines between sections. Explain the model, assumptions, worked example, failure cases, and common pitfalls; include a realistic fenced code or CLI block.">${escapeHtml(module.content || '')}</textarea></label>
+      <label>Hands-on practice (30-45 minute local lab)<textarea class="form-control" name="modulePractice" rows="6" placeholder="Give ordered build, test, troubleshoot, and evidence steps; use synthetic data or an authorized local lab.">${escapeHtml(module.practice || '')}</textarea></label>
+      <label>Key takeaways (at least two paragraphs)<textarea class="form-control" name="moduleSummary" rows="4" placeholder="Summarize the concepts learners should retain and the limitations they should remember.">${escapeHtml(module.summary || '')}</textarea></label>
+      <div class="course-quiz-editors"><h4>Knowledge checks (three required; each with four options)</h4>${quiz.map((question, questionIndex) => authorCourseQuestionEditor(question, questionIndex)).join('')}</div>
       <button class="button secondary compact-button" type="button" data-action="remove-course-module">Remove this module</button>
     </div>
   </details>`;
@@ -1432,24 +1484,40 @@ function updateCourseModuleIndicators() {
   rows.forEach((row, index) => {
     row.dataset.moduleIndex = String(index);
     const title = row.querySelector('[name="moduleTitle"]')?.value || 'Add a module title';
+    const week = row.querySelector('[name="moduleWeek"]')?.value || authorCourseWeek({}, index);
     const summary = row.querySelector('summary');
-    if (summary) summary.textContent = `Module ${index + 1}: ${title}`;
+    if (summary) summary.textContent = `Week ${week} · Module ${index + 1}: ${title}`;
   });
   const count = document.querySelector('[data-module-count]');
   if (count) count.textContent = String(rows.length);
+  const weekCounts = [1, 2, 3].map((week) =>
+    rows.filter((row, index) => Number(row.querySelector('[name="moduleWeek"]')?.value) === week).length);
+  const weekCountHint = document.querySelector('[data-week-counts]');
+  if (weekCountHint) weekCountHint.textContent = weekCounts.map((weekCount, index) =>
+    `Week ${index + 1}: ${weekCount}/7-10 modules`).join(' · ');
+  const totalMinutes = rows.reduce((total, row) =>
+    total + (Number(row.querySelector('[name="moduleEstimatedMinutes"]')?.value) || 0), 0);
+  const totalTimeHint = document.querySelector('[data-total-time]');
+  if (totalTimeHint) totalTimeHint.textContent =
+    `Estimated module study time: ${(totalMinutes / 60).toFixed(1)} hours (21-30 hour target)`;
   const addButton = document.querySelector('[data-action="add-course-module"]');
   if (addButton) addButton.disabled = rows.length >= 30;
 }
 
 function authorCourseEditor(course) {
-  const modules = course?.modules ?? Array.from({ length: 20 }, () => ({}));
+  const modules = course?.modules ?? Array.from({ length: 21 }, (_, index) => ({
+    week: Math.floor(index / 7) + 1,
+    estimatedMinutes: 75,
+  }));
+  const weekCounts = [1, 2, 3].map((week) => modules.filter((module, index) => authorCourseWeek(module, index) === week).length);
+  const totalMinutes = modules.reduce((total, module) => total + (Number(module.estimatedMinutes) || 75), 0);
   const departments = ['Computer Science', 'Software Engineering', 'Cybersecurity'];
   const levels = ['Beginner', 'Intermediate', 'Master'];
   return `<section class="card admin-section">
     <div class="split"><div><p class="eyebrow">Course authoring</p><h2>${course ? 'Edit course' : 'Create a new course'}</h2></div>
       ${course ? `<span class="status-chip ${course.status === 'published' ? 'status-active' : 'status-warning'}">${escapeHtml(course.status)}</span>` : ''}
     </div>
-    <p class="intro">Build a complete course with 20 to 30 modules. Each module needs detailed lesson content, practical work and a knowledge check before it can be published.</p>
+    <p class="intro">Build a rigorous three-week course with 21-30 modules (7-10 per week). Every module needs 3-4 objectives, a long-form lesson with at least four paragraphs, a 30-45 minute lab, key takeaways, a 60-90 minute estimate, and three scenario-based questions.</p>
     <form class="form" data-form="save-academy-course" data-course-id="${escapeHtml(course?.id || '')}" data-course-status="${escapeHtml(course?.status || 'draft')}">
       <div class="grid two">
         <label>Course title<input class="form-control" name="title" minlength="3" maxlength="140" value="${escapeHtml(course?.title || '')}" required></label>
@@ -1462,7 +1530,9 @@ function authorCourseEditor(course) {
       <div class="split course-module-heading"><h3>Course modules <span class="meta" data-module-count>${modules.length}</span></h3>
         <button class="button secondary compact-button" type="button" data-action="add-course-module" ${modules.length >= 30 ? 'disabled' : ''}>Add module</button>
       </div>
-      <p class="form-hint">Learners complete each module’s practice quiz. A checkpoint follows every five modules and requires a score of at least 70% to unlock the next unit.</p>
+      <p class="form-hint">Keep 7-10 modules in each week. Modules require 60-90 minutes of study; their quiz requires 70% to record completion. A cumulative checkpoint follows each week and requires 70% to unlock the next week.</p>
+      <p class="meta" data-week-counts>${weekCounts.map((count, index) => `Week ${index + 1}: ${count}/7-10 modules`).join(' · ')}</p>
+      <p class="meta" data-total-time>Estimated module study time: ${(totalMinutes / 60).toFixed(1)} hours (21-30 hour target)</p>
       <div id="course-module-list">${modules.map((module, index) => authorCourseModuleEditor(module, index)).join('')}</div>
       <div data-form-message></div>
       <div class="course-editor-actions"><button class="button" type="submit">Save as draft</button>
@@ -1474,7 +1544,7 @@ function authorCourseEditor(course) {
 }
 
 async function academyCourseBuilderPage(session) {
-  if (!hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director'])) {
+  if (!session.capabilities.manageAcademyCourses) {
     return portalLayout(session, 'feature', '<div class="card"><h1>Access restricted</h1><p>Academy course authoring is limited to the Super Admin and Academy directors.</p></div>');
   }
   const { data: courses, error } = await supabase.from('academy_author_courses')
@@ -1511,9 +1581,12 @@ async function academyCourseBuilderPage(session) {
 }
 
 function courseCard(track, progress) {
-  const lessonCount = track.authorModules
-    ? track.modules.length
-    : LESSONS.filter((lesson) => lesson.trackSlug === track.slug && lesson.kind !== 'checkpoint').length;
+  const moduleLessons = track.authorModules
+    ? track.modules
+    : LESSONS.filter((lesson) => lesson.trackSlug === track.slug && lesson.kind !== 'checkpoint');
+  const lessonCount = moduleLessons.length;
+  const estimatedHours = Math.round(moduleLessons.reduce((total, module) =>
+    total + (Number(module.estimatedMinutes) || 75), 0) / 60);
   const completed = progress.filter((item) =>
     item.track_slug === track.slug
     && (!track.authorModules || item.lesson_slug.startsWith(`${track.slug}-author-module-`)),
@@ -1522,6 +1595,7 @@ function courseCard(track, progress) {
     <span class="department-code">${escapeHtml(track.department)} · ${escapeHtml(track.code)}</span>
     <p class="badge">${escapeHtml(track.level || 'Course')}</p>
     <h2>${escapeHtml(track.title)}</h2><p>${escapeHtml(track.description)}</p>
+    <div class="meta"><span>${lessonCount} modules · ${estimatedHours} estimated module-study hours</span></div>
     <div class="course-bottom"><span class="meta">${completed} / ${lessonCount} modules completed</span>${link('track', 'Open course →', 'button', { slug: track.slug })}</div>
   </article>`;
 }
@@ -1531,7 +1605,7 @@ async function academyAccess(session) {
     navigate('login');
     return false;
   }
-  const staffAccess = hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director']);
+  const staffAccess = session.capabilities.manageAcademyCourses || session.capabilities.reviewAcademyApplications;
   const approvedStudent = session.roles.includes('Student') && session.profile.academy_approved;
   if (!staffAccess && !approvedStudent) {
     navigate('portal');
@@ -1570,8 +1644,8 @@ async function academyHome() {
     activeCourseCategory = 'all';
     const categories = [...new Set(tracks.map((track) => track.department))];
     return portalLayout(session, 'academy', `
-      <section class="portal-banner"><p class="eyebrow">NACOS Academy</p><h1>Technology courses for every stage</h1><p>Practice each module, then pass a unit checkpoint to unlock the next unit.</p>
-        ${hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director']) ? link('feature', 'Open Academy Course Studio', 'button gold', { slug: 'academy-course-builder' }) : ''}
+      <section class="portal-banner"><p class="eyebrow">NACOS Academy</p><h1>Technology courses for every stage</h1><p>Follow each three-week track, complete its practical modules, and pass the weekly 70% checkpoint to continue.</p>
+        ${session.capabilities.manageAcademyCourses ? link('feature', 'Open Academy Course Studio', 'button gold', { slug: 'academy-course-builder' }) : ''}
       </section>
       <div class="toolbar"><input id="course-search" type="search" placeholder="Search courses" aria-label="Search courses"><div class="filter-group">${categories.map((category) => `<button class="button secondary" type="button" data-action="filter" data-filter="${escapeHtml(category)}">${escapeHtml(category)}</button>`).join('')}<button class="button secondary" type="button" data-action="filter" data-filter="all">All</button></div></div>
       <div class="grid three" id="course-grid">${tracks.map((track) => `<div data-course="${escapeHtml(`${track.title} ${track.department} ${track.level} ${track.code}`.toLowerCase())}" data-category="${escapeHtml(track.department)}">${courseCard(track, progress)}</div>`).join('')}</div>
@@ -1586,38 +1660,48 @@ function authorModuleProgressSlug(courseSlug, index) {
 }
 
 function authorCheckpointProgressSlug(courseSlug, unit) {
-  return `${courseSlug}-author-checkpoint-${unit}`;
+  return `${courseSlug}-author-week-${unit}-checkpoint`;
 }
 
 function authorCourseTrackPage(session, course, completedSlugs) {
-  const rows = [];
-  for (let start = 0; start < course.modules.length; start += 5) {
-    const unit = Math.floor(start / 5) + 1;
-    const unitModules = course.modules.slice(start, start + 5);
-    const priorPassed = unit === 1 || completedSlugs.includes(authorCheckpointProgressSlug(course.slug, unit - 1));
-    const allModulesDone = unitModules.every((_, offset) => completedSlugs.includes(authorModuleProgressSlug(course.slug, start + offset)));
-    unitModules.forEach((module, offset) => {
-      const index = start + offset;
+  const totalMinutes = course.modules.reduce((total, module) => total + (Number(module.estimatedMinutes) || 75), 0);
+  const weekSections = ACADEMY_WEEKS.map(({ week, title }) => {
+    const weekModules = course.modules
+      .map((module, index) => ({ module, index }))
+      .filter(({ module, index }) => authorCourseWeek(module, index) === week);
+    if (!weekModules.length) return '';
+    const priorPassed = week === 1 || completedSlugs.includes(authorCheckpointProgressSlug(course.slug, week - 1));
+    const allModulesDone = weekModules.every(({ index }) =>
+      completedSlugs.includes(authorModuleProgressSlug(course.slug, index)));
+    const moduleRows = weekModules.map(({ module, index }) => {
       const done = completedSlugs.includes(authorModuleProgressSlug(course.slug, index));
-      rows.push(`<article class="card lesson-row ${priorPassed ? '' : 'locked'}">
-        <div><span class="eyebrow">Unit ${unit} · Module ${index + 1}</span><h3>${escapeHtml(module.title)}</h3><div class="meta"><span>Practice module</span><span>${done ? 'Completed' : 'Not completed'}</span></div></div>
-        ${priorPassed ? link('course-module', done ? 'Review module' : 'Start module', 'button', { slug: course.slug, index }) : '<span class="badge muted-badge">Pass the previous checkpoint</span>'}
-      </article>`);
-    });
-    const checkpointDone = completedSlugs.includes(authorCheckpointProgressSlug(course.slug, unit));
+      return `<article class="card lesson-row ${priorPassed ? '' : 'locked'}">
+        <div><span class="eyebrow">Week ${week} · Module ${index + 1} · ${Number(module.estimatedMinutes) || 75} min</span><h3>${escapeHtml(module.title)}</h3><div class="meta"><span>Scenario-based knowledge check</span><span>${done ? 'Completed' : 'Not completed'}</span></div></div>
+        ${priorPassed ? link('course-module', done ? 'Review module' : 'Start module', 'button', { slug: course.slug, index }) : '<span class="badge muted-badge">Pass the previous week checkpoint</span>'}
+      </article>`;
+    }).join('');
+    const checkpointDone = completedSlugs.includes(authorCheckpointProgressSlug(course.slug, week));
     const checkpointUnlocked = priorPassed && allModulesDone;
-    rows.push(`<article class="card lesson-row ${checkpointUnlocked ? '' : 'locked'}">
-      <div><span class="eyebrow">Unit ${unit} checkpoint</span><h3>Knowledge check: Unit ${unit}</h3><div class="meta"><span>${unitModules.length} questions</span><span>${checkpointDone ? 'Passed' : '70% required'}</span></div></div>
-      ${checkpointUnlocked ? link('course-checkpoint', checkpointDone ? 'Review checkpoint' : 'Take checkpoint', 'button', { slug: course.slug, unit }) : `<span class="badge muted-badge">${allModulesDone ? 'Pass the previous checkpoint' : 'Complete this unit’s modules first'}</span>`}
-    </article>`);
-  }
+    const weekTitle = week === 3 ? 'Final Week 3 Capstone Checkpoint' : `End-of-Week ${week} Checkpoint`;
+    return `<section class="admin-section">
+      <header class="card"><span class="badge">Week ${week}</span><h2>${escapeHtml(title)}</h2>
+        <p>${weekModules.length} modules · ${Math.round(weekModules.reduce((sum, item) => sum + (Number(item.module.estimatedMinutes) || 75), 0) / 60)} estimated module-study hours</p>
+      </header>
+      <div class="lesson-list">${moduleRows}
+        <article class="card lesson-row ${checkpointUnlocked ? '' : 'locked'}">
+          <div><span class="eyebrow">Week ${week} checkpoint</span><h3>${weekTitle}</h3><div class="meta"><span>${weekModules.reduce((count, item) => count + Math.min(2, authorCourseQuiz(item.module).length), 0)} scenario questions</span><span>${checkpointDone ? 'Passed' : '70% required'}</span></div></div>
+          ${checkpointUnlocked ? link('course-checkpoint', checkpointDone ? 'Review checkpoint' : 'Take checkpoint', 'button', { slug: course.slug, unit: week }) : `<span class="badge muted-badge">${allModulesDone ? 'Pass the previous checkpoint' : 'Complete this week’s modules first'}</span>`}
+        </article>
+      </div>
+    </section>`;
+  }).join('');
   return portalLayout(session, 'academy', `
     ${link('academy', '← Academy courses', 'back-link')}
     <section class="card"><span class="department-code">${escapeHtml(course.department)} · ${escapeHtml(course.code)}</span><p class="badge">${escapeHtml(course.level)}</p>
       <h1 class="page-title">${escapeHtml(course.title)}</h1><p class="intro">${escapeHtml(course.description)}</p>
-      <div class="notice">This published course contains ${course.modules.length} modules. Complete the practice questions and pass each five-module checkpoint with at least 70% to continue.</div>
+      <div class="notice">This published three-week course contains ${course.modules.length} modules and about ${Math.round(totalMinutes / 60)} module-study hours, plus three weekly checkpoints. Score at least 70% on each module quiz and checkpoint to record completion and unlock the next week.</div>
     </section>
-    <div class="lesson-list" style="margin-top:16px">${rows.join('')}</div>
+    ${weekSections}
   `);
 }
 
@@ -1638,22 +1722,33 @@ async function trackPage(slug) {
       return course ? authorCourseTrackPage(session, course, completedSlugs) : notFoundPage();
     }
     const lessons = LESSONS.filter((lesson) => lesson.trackSlug === slug);
-    const rows = lessons.map((lesson) => {
-      const unit = lesson.unitNumber ?? 1;
-      const priorCheckpoint = unit > 1 ? lessons.find((item) => item.kind === 'checkpoint' && item.unitNumber === unit - 1) : null;
-      const priorPassed = !priorCheckpoint || completedSlugs.includes(priorCheckpoint.slug);
-      const modules = lessons.filter((item) => item.kind !== 'checkpoint' && item.unitNumber === unit);
-      const allModulesDone = modules.every((item) => completedSlugs.includes(item.slug));
-      const checkpoint = lesson.kind === 'checkpoint';
-      const unlocked = priorPassed && (!checkpoint || allModulesDone);
-      const done = completedSlugs.includes(lesson.slug);
-      const label = checkpoint ? (lesson.module === 'Final Course Assessment' ? 'Final Course Assessment' : `Unit ${unit} Checkpoint`) : lesson.module;
-      return `<article class="card lesson-row ${unlocked ? '' : 'locked'}">
-        <div><span class="eyebrow">${escapeHtml(label)}</span><h3>${escapeHtml(lesson.title)}</h3><div class="meta"><span>${escapeHtml(lesson.duration)}</span><span>${done ? 'Completed' : checkpoint ? 'Assessment' : 'Practice module'}</span></div></div>
-        ${unlocked ? link('lesson', done ? 'Review module' : checkpoint ? 'Take checkpoint' : 'Start module', 'button', { slug: lesson.slug }) : `<span class="badge muted-badge">${checkpoint ? 'Complete unit modules first' : 'Pass previous checkpoint'}</span>`}
-      </article>`;
+    const weekSections = ACADEMY_WEEKS.map(({ week, title }) => {
+      const weekLessons = lessons.filter((lesson) => lesson.week === week);
+      const weekModules = weekLessons.filter((lesson) => lesson.kind !== 'checkpoint');
+      const previousCheckpoint = week > 1
+        ? lessons.find((lesson) => lesson.kind === 'checkpoint' && lesson.week === week - 1)
+        : null;
+      const priorPassed = !previousCheckpoint || completedSlugs.includes(previousCheckpoint.slug);
+      const allModulesDone = weekModules.every((lesson) => completedSlugs.includes(lesson.slug));
+      const estimatedMinutes = weekModules.reduce((total, lesson) => total + lesson.estimatedMinutes, 0);
+      const rows = weekLessons.map((lesson) => {
+        const checkpoint = lesson.kind === 'checkpoint';
+        const unlocked = priorPassed && (!checkpoint || allModulesDone);
+        const done = completedSlugs.includes(lesson.slug);
+        const label = checkpoint ? lesson.module : lesson.title;
+        return `<article class="card lesson-row ${unlocked ? '' : 'locked'}">
+          <div><span class="eyebrow">Week ${week} · ${escapeHtml(label)}</span><h3>${escapeHtml(lesson.title)}</h3><div class="meta"><span>${Number(lesson.estimatedMinutes)} min study time</span><span>${done ? 'Completed' : checkpoint ? '70% checkpoint' : 'Practice module'}</span></div></div>
+          ${unlocked ? link('lesson', done ? 'Review module' : checkpoint ? 'Take checkpoint' : 'Start module', 'button', { slug: lesson.slug }) : `<span class="badge muted-badge">${checkpoint ? 'Complete this week’s modules first' : 'Pass the previous week checkpoint'}</span>`}
+        </article>`;
+      }).join('');
+      return `<section class="admin-section">
+        <header class="card"><span class="badge">Week ${week}</span><h2>${escapeHtml(title)}</h2>
+          <p>${weekModules.length} modules · ${Math.round(estimatedMinutes / 60)} estimated study hours</p>
+        </header>
+        <div class="lesson-list">${rows}</div>
+      </section>`;
     }).join('');
-    return portalLayout(session, 'academy', `${link('academy', '← Academy courses', 'back-link')}<section class="card"><span class="department-code">${escapeHtml(track.department)} · ${escapeHtml(track.code)}</span><p class="badge">${escapeHtml(track.level || 'Course')}</p><h1 class="page-title">${escapeHtml(track.title)}</h1><p class="intro">${escapeHtml(track.description)}</p><div class="notice">Complete the practice modules in each unit, then pass its checkpoint with 70% to continue. Checkpoints are learning UX, not secure formal exams.</div></section><div class="lesson-list" style="margin-top:16px">${rows}</div>`);
+    return portalLayout(session, 'academy', `${link('academy', '← Academy courses', 'back-link')}<section class="card"><span class="department-code">${escapeHtml(track.department)} · ${escapeHtml(track.code)}</span><p class="badge">${escapeHtml(track.level || 'Course')}</p><h1 class="page-title">${escapeHtml(track.title)}</h1><p class="intro">${escapeHtml(track.description)}</p><div class="notice">This three-week track contains ${lessons.filter((lesson) => lesson.kind !== 'checkpoint').length} modules. Complete each week’s practical work and pass its 70% checkpoint to unlock the next week. Checkpoints are learning UX, not secure formal exams.</div></section>${weekSections}`);
   } catch (error) {
     return authFailure(error);
   }
@@ -1669,10 +1764,19 @@ async function getPublishedAuthorCourse(slug) {
   return data;
 }
 
-function authorCourseQuestion(module, questionIndex, namePrefix) {
-  return `<fieldset class="question"><legend class="question-title">${questionIndex + 1}. ${escapeHtml(module.question)}</legend>
-    <div class="answer-list">${module.options.map((option, optionIndex) => `<label class="answer-option"><input type="radio" name="${namePrefix}" value="${optionIndex}" required>${escapeHtml(option)}</label>`).join('')}</div>
+function authorCourseQuestion(question, questionIndex, namePrefix) {
+  return `<fieldset class="question"><legend class="question-title">${questionIndex + 1}. ${escapeHtml(question.question)}</legend>
+    <div class="answer-list">${question.options.map((option, optionIndex) => `<label class="answer-option"><input type="radio" name="${namePrefix}" value="${optionIndex}" required>${escapeHtml(option)}</label>`).join('')}</div>
   </fieldset>`;
+}
+
+function renderAuthorLessonContent(content) {
+  const parts = String(content || '').split(/```([^\r\n]*)\r?\n([\s\S]*?)```/g);
+  return parts.map((part, index) => {
+    if (index % 3 === 1) return '';
+    if (index % 3 === 2) return `<pre><code>${escapeHtml(part.trim())}</code></pre>`;
+    return part.split(/\r?\n/).filter(Boolean).map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('');
+  }).join('');
 }
 
 async function authorCourseModulePage(slug, rawIndex) {
@@ -1684,40 +1788,46 @@ async function authorCourseModulePage(slug, rawIndex) {
     if (!course || !Number.isInteger(index) || index < 0 || index >= course.modules.length) return notFoundPage();
     const progress = await loadProgress(session.profile.id);
     const completedSlugs = progress.map((item) => item.lesson_slug);
-    const unit = Math.floor(index / 5) + 1;
+    const module = course.modules[index];
+    const unit = authorCourseWeek(module, index);
     if (unit > 1 && !completedSlugs.includes(authorCheckpointProgressSlug(slug, unit - 1))) {
-      return portalLayout(session, 'academy', `<section class="card"><span class="badge muted-badge">Unit locked</span><h1 class="page-title">Pass the previous checkpoint</h1><p class="intro">Complete the prior unit assessment before opening this module.</p>${link('track', 'Return to course syllabus', 'button', { slug })}</section>`);
+      return portalLayout(session, 'academy', `<section class="card"><span class="badge muted-badge">Week locked</span><h1 class="page-title">Pass the previous checkpoint</h1><p class="intro">Complete the prior weekly assessment before opening this module.</p>${link('track', 'Return to course syllabus', 'button', { slug })}</section>`);
     }
 
-    const module = course.modules[index];
     const progressSlug = authorModuleProgressSlug(slug, index);
     const isComplete = completedSlugs.includes(progressSlug);
     const canRecordProgress = session.roles.includes('Student') && session.profile.academy_approved;
     const resultKey = `author-course:${slug}:module:${index}`;
     const result = quizResults.get(resultKey);
-    const paragraphs = String(module.content).split(/\r?\n/).filter(Boolean)
+    const moduleQuiz = authorCourseQuiz(module);
+    const objectives = Array.isArray(module.objectives) ? module.objectives : [];
+    const summary = String(module.summary || '').split(/\r?\n/).filter(Boolean)
       .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`).join('');
     const quiz = !canRecordProgress
       ? '<div class="notice">Manager preview: an approved Student account is required to record practice and checkpoint progress.</div>'
       : isComplete
-      ? `<div class="result-box"><strong>Practice recorded</strong><p>${escapeHtml(module.question)}</p><p>Correct answer: ${escapeHtml(module.options[module.correctIndex])}</p><p>${escapeHtml(module.explanation)}</p></div>`
-      : `<section class="card quiz-card"><h2>Knowledge check</h2><p class="intro">Answer the question to record your module practice.</p>
-        ${result ? `<div class="result-box"><strong>Last score: ${result.score}%</strong><p>${escapeHtml(module.explanation)}</p></div>` : ''}
+      ? `<div class="result-box"><strong>Module knowledge check passed</strong>${moduleQuiz.map((question) => `<p>${escapeHtml(question.question)}</p><p>Correct answer: ${escapeHtml(question.options[question.correctIndex])}</p><p>${escapeHtml(question.explanation)}</p>`).join('')}</div>`
+      : `<section class="card quiz-card"><h2>Scenario-based knowledge check</h2><p class="intro">Answer every question and score at least 70% to record this module as complete.</p>
+        ${result ? `<div class="result-box ${result.score >= 70 ? '' : 'failed'}"><strong>Last score: ${result.score}%</strong>${moduleQuiz.map((question) => `<p>${escapeHtml(question.explanation)}</p>`).join('')}</div>` : ''}
         <form data-form="author-course-module-quiz" data-course-slug="${escapeHtml(slug)}" data-module-index="${index}">
-          ${authorCourseQuestion(module, 0, 'answer')}
-          <div data-form-message></div><button class="button" type="submit">Submit practice answer</button>
+          ${moduleQuiz.map((question, questionIndex) => authorCourseQuestion(question, questionIndex, `q${questionIndex}`)).join('')}
+          <div data-form-message></div><button class="button" type="submit">Submit module knowledge check</button>
         </form>
       </section>`;
-    const nextModule = index + 1 < course.modules.length && (index + 1) % 5 !== 0
+    const nextModule = index + 1 < course.modules.length && authorCourseWeek(course.modules[index + 1], index + 1) === unit
       ? link('course-module', 'Next module →', 'button', { slug, index: index + 1 })
-      : link('course-checkpoint', 'Take unit checkpoint →', 'button', { slug, unit });
+      : link('course-checkpoint', 'Take weekly checkpoint →', 'button', { slug, unit });
+    const paragraphs = renderAuthorLessonContent(module.content);
     return portalLayout(session, 'academy', `
       ${link('track', '← Back to course', 'back-link', { slug })}
-      <p class="eyebrow">${escapeHtml(course.title)} · Unit ${unit} · Module ${index + 1}</p>
+      <p class="eyebrow">${escapeHtml(course.title)} · Week ${unit}: ${escapeHtml(ACADEMY_WEEKS[unit - 1].title)} · Module ${index + 1}</p>
       <h1 class="page-title">${escapeHtml(module.title)}</h1>
+      <div class="meta" style="margin-bottom:18px">Estimated study time: ${Number(module.estimatedMinutes) || 75} minutes</div>
       <article class="card lesson-content">
-        <section class="lesson-section"><h2>Learn</h2>${paragraphs}</section>
+        ${objectives.length ? `<section class="objective-box"><h3>Learning objectives</h3><ul class="simple-list">${objectives.map((objective) => `<li>${escapeHtml(objective)}</li>`).join('')}</ul></section>` : ''}
+        <section class="lesson-section"><h2>In-depth lesson</h2>${paragraphs}</section>
         <section class="lab-box"><h3>Hands-on practice</h3><p>${escapeHtml(module.practice)}</p></section>
+        ${summary ? `<section class="summary-box"><h3>Key takeaways</h3>${summary}</section>` : ''}
       </article>
       ${quiz}
       <div class="split" style="margin-top:16px">${link('track', 'Course syllabus', 'back-link', { slug })}${isComplete ? nextModule : ''}</div>
@@ -1733,32 +1843,34 @@ async function authorCourseCheckpointPage(slug, rawUnit) {
     if (!await academyAccess(session)) return null;
     const course = await getPublishedAuthorCourse(slug);
     const unit = Number(rawUnit);
-    const unitCount = course ? Math.ceil(course.modules.length / 5) : 0;
-    if (!course || !Number.isInteger(unit) || unit < 1 || unit > unitCount) return notFoundPage();
+    if (!course || !Number.isInteger(unit) || unit < 1 || unit > 3) return notFoundPage();
     const progress = await loadProgress(session.profile.id);
     const completedSlugs = progress.map((item) => item.lesson_slug);
-    const start = (unit - 1) * 5;
-    const unitModules = course.modules.slice(start, start + 5);
-    const allModulesDone = unitModules.every((_, offset) => completedSlugs.includes(authorModuleProgressSlug(slug, start + offset)));
+    const unitModules = course.modules
+      .map((module, index) => ({ module, index }))
+      .filter(({ module, index }) => authorCourseWeek(module, index) === unit);
+    const allModulesDone = unitModules.every(({ index }) => completedSlugs.includes(authorModuleProgressSlug(slug, index)));
     if ((unit > 1 && !completedSlugs.includes(authorCheckpointProgressSlug(slug, unit - 1))) || !allModulesDone) {
-      return portalLayout(session, 'academy', `<section class="card"><span class="badge muted-badge">Checkpoint locked</span><h1 class="page-title">Complete this unit’s modules first</h1><p class="intro">Practice every module in this unit and pass the previous checkpoint before taking this assessment.</p>${link('track', 'Return to course syllabus', 'button', { slug })}</section>`);
+      return portalLayout(session, 'academy', `<section class="card"><span class="badge muted-badge">Checkpoint locked</span><h1 class="page-title">Complete this week’s modules first</h1><p class="intro">Pass the previous weekly checkpoint, then complete every module in Week ${unit} before taking this assessment.</p>${link('track', 'Return to course syllabus', 'button', { slug })}</section>`);
     }
     const checkpointDone = completedSlugs.includes(authorCheckpointProgressSlug(slug, unit));
     const resultKey = `author-course:${slug}:checkpoint:${unit}`;
     const result = quizResults.get(resultKey);
     const passed = result?.score >= 70 || checkpointDone;
-    const questions = unitModules.map((module, index) => authorCourseQuestion(module, index, `q${index}`)).join('');
+    const questions = unitModules.flatMap(({ module }) => authorCourseQuiz(module).slice(0, 2))
+      .map((question, index) => authorCourseQuestion(question, index, `q${index}`)).join('');
+    const weekTitle = ACADEMY_WEEKS[unit - 1].title;
     return portalLayout(session, 'academy', `
       ${link('track', '← Back to course', 'back-link', { slug })}
-      <p class="eyebrow">${escapeHtml(course.title)} · Unit ${unit}</p><h1 class="page-title">Unit checkpoint</h1>
-      <p class="intro">Answer every question. You need at least 70% to unlock the next unit.</p>
+      <p class="eyebrow">${escapeHtml(course.title)} · Week ${unit}: ${escapeHtml(weekTitle)}</p><h1 class="page-title">${unit === 3 ? 'Final Week 3 Capstone Checkpoint' : `End-of-Week ${unit} Checkpoint`}</h1>
+      <p class="intro">Answer every scenario question. You need at least 70% to unlock the next week.</p>
       ${result ? `<div class="result-box ${result.score >= 70 ? '' : 'failed'}"><strong>Score: ${result.score}% · ${result.score >= 70 ? 'Passed' : 'Not passed yet'}</strong></div>` : ''}
       ${checkpointDone
         ? `<div class="result-box"><strong>Checkpoint passed</strong><p>Your checkpoint is recorded.</p></div>`
         : `<form class="card" data-form="author-course-checkpoint" data-course-slug="${escapeHtml(slug)}" data-unit="${unit}">
-            ${questions}<div data-form-message></div><button class="button" type="submit">Submit checkpoint</button>
+            ${questions}<div data-form-message></div><button class="button" type="submit">Submit weekly checkpoint</button>
           </form>`}
-      ${passed ? link('track', unit < unitCount ? 'Continue to next unit →' : 'Return to course', 'button', { slug }) : ''}
+      ${passed ? link('track', unit < 3 ? 'Continue to next week →' : 'Return to course', 'button', { slug }) : ''}
     `);
   } catch (error) {
     return authFailure(error);
@@ -1787,18 +1899,29 @@ async function handleAuthorCourseModuleQuiz(form) {
     throw new Error('This course module is no longer available.');
   }
   const module = course.modules[index];
-  const answer = new FormData(form).get('answer');
-  if (answer === null) return setMessage(form, 'Choose an answer before submitting.', true);
-  const correct = Number(answer) === Number(module.correctIndex);
-  await recordAuthorCourseProgress(
-    session.profile.id,
-    course.slug,
-    authorModuleProgressSlug(course.slug, index),
-    correct ? 100 : 0,
-  );
+  const questions = authorCourseQuiz(module);
+  const values = new FormData(form);
+  const answers = questions.map((_, questionIndex) => values.get(`q${questionIndex}`));
+  if (!questions.length || answers.some((answer) => answer === null)) {
+    return setMessage(form, 'Answer every knowledge-check question before submitting.', true);
+  }
+  const correct = answers.reduce((count, answer, questionIndex) =>
+    count + (Number(answer) === Number(questions[questionIndex].correctIndex) ? 1 : 0), 0);
+  const score = Math.round(correct / questions.length * 100);
+  const passed = score >= 70;
+  if (passed) {
+    await recordAuthorCourseProgress(
+      session.profile.id,
+      course.slug,
+      authorModuleProgressSlug(course.slug, index),
+      score,
+    );
+  }
   quizResults.set(`author-course:${course.slug}:module:${index}`, {
-    score: correct ? 100 : 0,
-    saved: true,
+    score,
+    correct,
+    total: questions.length,
+    saved: passed,
   });
   await render();
 }
@@ -1811,22 +1934,25 @@ async function handleAuthorCourseCheckpoint(form) {
   }
   const course = await getPublishedAuthorCourse(form.dataset.courseSlug);
   const unit = Number(form.dataset.unit);
-  const start = (unit - 1) * 5;
-  const modules = course?.modules.slice(start, start + 5) ?? [];
-  if (!course || !Number.isInteger(unit) || unit < 1 || modules.length === 0) {
+  if (!course || !Number.isInteger(unit) || unit < 1 || unit > 3) {
     throw new Error('This course checkpoint is no longer available.');
   }
+  const modules = course.modules
+    .map((module, index) => ({ module, index }))
+    .filter(({ module, index }) => authorCourseWeek(module, index) === unit);
+  const questions = modules.flatMap(({ module }) => authorCourseQuiz(module).slice(0, 2));
+  if (!modules.length || !questions.length) throw new Error('This course checkpoint has no valid weekly questions.');
   const progress = await loadProgress(session.profile.id);
   const completed = new Set(progress.map((item) => item.lesson_slug));
-  if (!modules.every((_, offset) => completed.has(authorModuleProgressSlug(course.slug, start + offset)))) {
-    throw new Error('Complete every module in this unit before taking its checkpoint.');
+  if (!modules.every(({ index }) => completed.has(authorModuleProgressSlug(course.slug, index)))) {
+    throw new Error('Complete every module in this week before taking its checkpoint.');
   }
   const values = new FormData(form);
-  const answers = modules.map((_, index) => values.get(`q${index}`));
+  const answers = questions.map((_, index) => values.get(`q${index}`));
   if (answers.some((answer) => answer === null)) return setMessage(form, 'Answer every question before submitting.', true);
   const correct = answers.reduce((count, answer, index) =>
-    count + (Number(answer) === Number(modules[index].correctIndex) ? 1 : 0), 0);
-  const score = Math.round(correct / modules.length * 100);
+    count + (Number(answer) === Number(questions[index].correctIndex) ? 1 : 0), 0);
+  const score = Math.round(correct / questions.length * 100);
   const passed = score >= 70;
   if (passed) {
     await recordAuthorCourseProgress(
@@ -1836,7 +1962,7 @@ async function handleAuthorCourseCheckpoint(form) {
       score,
     );
   }
-  quizResults.set(`author-course:${course.slug}:checkpoint:${unit}`, { score, correct, total: modules.length, saved: passed });
+  quizResults.set(`author-course:${course.slug}:checkpoint:${unit}`, { score, correct, total: questions.length, saved: passed });
   await render();
 }
 
@@ -1851,20 +1977,21 @@ function quizView(lesson, completedSlugs) {
   const alreadyCompleted = completedSlugs.includes(lesson.slug);
   const result = quizResults.get(lesson.slug);
   if (result) {
-    const passed = !checkpoint || result.score >= 70;
+    const passed = result.score >= 70;
     const next = nextLesson(lesson);
-    return `<section class="card quiz-card"><h2>${checkpoint ? 'Unit checkpoint assessment' : 'Module practice quiz'}</h2><div class="result-box ${checkpoint && !passed ? 'failed' : ''}">
-      <strong>Score: ${result.score}% (${result.correct}/${lesson.quiz.length}) · ${checkpoint ? passed ? 'Passed' : 'Retry checkpoint' : 'Practice complete'}</strong>
+    return `<section class="card quiz-card"><h2>${checkpoint ? 'Weekly checkpoint assessment' : 'Module knowledge check'}</h2><div class="result-box ${!passed ? 'failed' : ''}">
+      <strong>Score: ${result.score}% (${result.correct}/${lesson.quiz.length}) · ${passed ? 'Passed' : checkpoint ? 'Retry checkpoint' : 'Retry module quiz'}</strong>
       ${result.saving ? '<p>Saving progress…</p>' : ''}
       ${result.error ? `<p class="form-error" role="alert">${escapeHtml(result.error)}</p>${button('retry-quiz-save', 'Retry saving progress', 'button secondary')}` : ''}
-      ${result.saved || alreadyCompleted ? `<p>${checkpoint ? 'Your checkpoint is recorded.' : 'Your practice completion is recorded.'}</p>${passed && next ? link('lesson', 'Continue →', 'button', { slug: next.slug }) : ''}` : ''}
+      ${result.saved || alreadyCompleted ? `<p>${checkpoint ? 'Your checkpoint is recorded.' : 'Your module completion is recorded.'}</p>${passed && next ? link('lesson', 'Continue →', 'button', { slug: next.slug }) : ''}` : ''}
       ${checkpoint && !passed ? button('retry-quiz', 'Retake checkpoint', 'button secondary') : ''}
+      ${!checkpoint && !passed ? button('retry-quiz', 'Retake module quiz', 'button secondary') : ''}
     </div>${lesson.quiz.map((question, index) => `<div class="question"><p class="question-title">${index + 1}. ${escapeHtml(question.question)}</p><p class="meta">Correct answer: ${escapeHtml(question.options[question.correctIndex])}</p><p class="meta">${escapeHtml(question.explanation)}</p></div>`).join('')}</section>`;
   }
-  return `<section class="card quiz-card"><h2>${checkpoint ? 'Unit checkpoint assessment' : 'Module practice quiz'}</h2><p class="intro">${checkpoint ? 'Pass with at least 70% to unlock the next unit.' : 'Practice is encouraged; this quiz does not block the next module.'}</p>
+  return `<section class="card quiz-card"><h2>${checkpoint ? 'Weekly checkpoint assessment' : 'Module knowledge check'}</h2><p class="intro">${checkpoint ? 'Pass with at least 70% to unlock the next week.' : 'Answer every scenario-based question and score at least 70% to record this module as complete.'}</p>
     <form data-form="quiz" data-lesson="${escapeHtml(lesson.slug)}">
       ${lesson.quiz.map((question, index) => `<fieldset class="question"><legend class="question-title">${index + 1}. ${escapeHtml(question.question)}</legend><div class="answer-list">${question.options.map((option, optionIndex) => `<label class="answer-option"><input type="radio" name="q${index}" value="${optionIndex}" required>${escapeHtml(option)}</label>`).join('')}</div></fieldset>`).join('')}
-      <button class="button" type="submit">${checkpoint ? 'Submit checkpoint (70% to pass)' : 'Submit practice quiz'}</button>
+      <button class="button" type="submit">${checkpoint ? 'Submit checkpoint (70% to pass)' : 'Submit knowledge check (70% to pass)'}</button>
       ${alreadyCompleted ? '<p class="form-hint">This lesson has already been saved. Repeating the quiz will not create duplicate progress.</p>' : ''}
     </form>
   </section>`;
@@ -1896,13 +2023,13 @@ async function lessonPage(slug) {
     const next = nextLesson(lesson);
     return portalLayout(session, 'academy', `
       ${link('track', '← Back to course', 'back-link', { slug: lesson.trackSlug })}
-      <p class="eyebrow">${escapeHtml(track?.title || 'Academy')} · ${lesson.kind === 'checkpoint' ? 'Unit checkpoint' : escapeHtml(lesson.module)}</p>
-      <h1 class="page-title">${escapeHtml(lesson.title)}</h1><div class="meta" style="margin-bottom:18px">${escapeHtml(lesson.duration)} · XP awards disabled</div>
+      <p class="eyebrow">${escapeHtml(track?.title || 'Academy')} · Week ${Number(lesson.week)}: ${escapeHtml(ACADEMY_WEEKS[lesson.week - 1]?.title || '')} · ${lesson.kind === 'checkpoint' ? 'Weekly checkpoint' : escapeHtml(lesson.module)}</p>
+      <h1 class="page-title">${escapeHtml(lesson.title)}</h1><div class="meta" style="margin-bottom:18px">Estimated study time: ${Number(lesson.estimatedMinutes)} minutes · XP awards disabled</div>
       <article class="card lesson-content">
         <section class="objective-box"><h3>Learning objectives</h3><ul class="simple-list">${objectives}</ul></section>
         ${sectionHtml}${diagram(lesson.diagram)}
         <section class="lab-box"><h3>Practical hands-on lab</h3><p>${escapeHtml(lesson.labTask)}</p></section>
-        <section class="summary-box"><h3>Study summary</h3>${summary}</section>
+        <section class="summary-box"><h3>Key takeaways</h3>${summary}</section>
       </article>
       ${quizView(lesson, completedSlugs)}
       <div class="split" style="margin-top:16px">${link('track', 'Course syllabus', 'back-link', { slug: lesson.trackSlug })}${next && completedSlugs.includes(lesson.slug) ? link('lesson', 'Next lesson →', 'button', { slug: next.slug }) : ''}</div>
@@ -2161,7 +2288,7 @@ function makeCourseSlug(value) {
 
 async function handleSaveAcademyCourse(form) {
   const session = await loadPortalSession();
-  if (!hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director'])) {
+  if (!session.capabilities.manageAcademyCourses) {
     throw new Error('Only Academy managers may save authored courses.');
   }
   if (form.dataset.courseStatus === 'published'
@@ -2174,15 +2301,26 @@ async function handleSaveAcademyCourse(form) {
   const code = String(values.get('code') || '').trim().toUpperCase();
   const title = String(values.get('title') || '').trim();
   const description = String(values.get('description') || '').trim();
-  const modules = [...form.querySelectorAll('[data-course-module]')].map((row) => ({
-    title: row.querySelector('[name="moduleTitle"]').value.trim(),
-    content: row.querySelector('[name="moduleContent"]').value.trim(),
-    practice: row.querySelector('[name="modulePractice"]').value.trim(),
-    question: row.querySelector('[name="moduleQuestion"]').value.trim(),
-    options: [0, 1, 2, 3].map((index) => row.querySelector(`[name="moduleOption${index}"]`).value.trim()),
-    correctIndex: Number(row.querySelector('[name="moduleCorrectIndex"]').value),
-    explanation: row.querySelector('[name="moduleExplanation"]').value.trim(),
-  }));
+  const modules = [...form.querySelectorAll('[data-course-module]')].map((moduleRow, index) => {
+    const quiz = [...moduleRow.querySelectorAll('[data-course-question]')].map((questionRow, questionIndex) => ({
+      question: questionRow.querySelector(`[name="quizQuestion${questionIndex}"]`).value.trim(),
+      options: [0, 1, 2, 3].map((optionIndex) =>
+        questionRow.querySelector(`[name="quizOption${questionIndex}_${optionIndex}"]`).value.trim()),
+      correctIndex: Number(questionRow.querySelector(`[name="quizCorrectIndex${questionIndex}"]`).value),
+      explanation: questionRow.querySelector(`[name="quizExplanation${questionIndex}"]`).value.trim(),
+    }));
+    return {
+      week: Number(moduleRow.querySelector('[name="moduleWeek"]').value),
+      estimatedMinutes: Number(moduleRow.querySelector('[name="moduleEstimatedMinutes"]').value),
+      title: moduleRow.querySelector('[name="moduleTitle"]').value.trim(),
+      objectives: moduleRow.querySelector('[name="moduleObjectives"]').value.split(/\r?\n/).map((objective) => objective.trim()).filter(Boolean),
+      content: moduleRow.querySelector('[name="moduleContent"]').value.trim(),
+      practice: moduleRow.querySelector('[name="modulePractice"]').value.trim(),
+      summary: moduleRow.querySelector('[name="moduleSummary"]').value.trim(),
+      quiz,
+      index,
+    };
+  });
   if (enteredSlug.length < 3 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(enteredSlug)) {
     throw new Error('Use a course URL key with lowercase letters, numbers and single hyphens.');
   }
@@ -2192,7 +2330,44 @@ async function handleSaveAcademyCourse(form) {
   if (TRACKS.some((track) => track.code.toLowerCase() === code.toLowerCase())) {
     throw new Error('That course code is already used by an Academy course.');
   }
-  if (modules.length > 30) throw new Error('A course may contain no more than 30 modules.');
+  if (modules.length < 21 || modules.length > 30) {
+    throw new Error('A three-week course must contain 21-30 modules.');
+  }
+  const weekCounts = [1, 2, 3].map((week) => modules.filter((module) => module.week === week).length);
+  if (weekCounts.some((count) => count < 7 || count > 10)) {
+    throw new Error('Each of the three weeks must contain 7-10 modules.');
+  }
+  const totalStudyMinutes = modules.reduce((total, module) => total + module.estimatedMinutes, 0);
+  if (totalStudyMinutes < 21 * 60 || totalStudyMinutes > 30 * 60) {
+    throw new Error('The combined module estimates must total 21-30 study hours across the three weeks.');
+  }
+  for (const module of modules) {
+    if (!Number.isInteger(module.estimatedMinutes) || module.estimatedMinutes < 60 || module.estimatedMinutes > 90) {
+      throw new Error(`Module ${module.index + 1} needs a study estimate between 60 and 90 minutes.`);
+    }
+    if (module.objectives.length < 3 || module.objectives.length > 4) {
+      throw new Error(`Module ${module.index + 1} needs 3-4 learning objectives, one per line.`);
+    }
+    if (module.content.length < 600 || module.content.split(/\r?\n\s*\r?\n/).filter(Boolean).length < 4) {
+      throw new Error(`Module ${module.index + 1} needs at least four lesson paragraphs and 600 characters.`);
+    }
+    if (!/```[^\r\n]*\r?\n[\s\S]+?```/.test(module.content)) {
+      throw new Error(`Module ${module.index + 1} needs an annotated fenced code or command example.`);
+    }
+    if (module.practice.length < 200) {
+      throw new Error(`Module ${module.index + 1} needs a detailed 30-45 minute hands-on lab.`);
+    }
+    if (module.summary.length < 200 || module.summary.split(/\r?\n\s*\r?\n/).filter(Boolean).length < 2) {
+      throw new Error(`Module ${module.index + 1} needs key takeaways of at least 200 characters.`);
+    }
+    if (module.quiz.length < 3 || module.quiz.length > 5 || module.quiz.some((question) =>
+      question.question.length < 20
+      || question.explanation.length < 20
+      || question.options.some((option) => option.length < 2))) {
+      throw new Error(`Module ${module.index + 1} needs three complete scenario-based questions with four options and explanations.`);
+    }
+    delete module.index;
+  }
   const row = {
     slug,
     code,
@@ -2211,12 +2386,12 @@ async function handleSaveAcademyCourse(form) {
   if (result.error) throw result.error;
   history.replaceState({}, '', pageUrl('feature', { slug: 'academy-course-builder', courseId: result.data.id }));
   await render();
-  setActionMessage('Course draft saved. Complete all 20–30 module lessons, practices and knowledge checks before publishing.');
+  setActionMessage('Course draft saved. Courses must meet the 21-30 module, three-week standard and pass the server-side publishing checks.');
 }
 
 async function publishAcademyCourse(courseId) {
   const session = await loadPortalSession();
-  if (!hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director'])) {
+  if (!session.capabilities.manageAcademyCourses) {
     throw new Error('Only Academy managers may publish courses.');
   }
   const { error } = await supabase.rpc('publish_academy_author_course', { requested_course_id: courseId });
@@ -2251,10 +2426,12 @@ async function handleSaveExecutivePosition(form) {
 
   const row = {
     title: String(values.get('title') || '').trim(),
+    duties: String(values.get('duties') || '').trim(),
     holder_user_id: String(values.get('holderUserId') || ''),
     holder_full_name: String(values.get('holderFullName') || '').trim(),
     photo_path: photoPath || null,
-    display_order: Number(values.get('displayOrder')),
+    rank_order: Number(values.get('rankOrder')),
+    display_order: Number(values.get('rankOrder')),
     is_active: true,
     can_manage_homepage: values.get('canManageHomepage') === 'on',
     can_invite_academy_learners: values.get('canInviteAcademyLearners') === 'on',
@@ -2839,7 +3016,7 @@ async function removeUserRole(userId, role) {
 
 async function handleAcademyDecision(form) {
   const session = await loadPortalSession();
-  if (!hasAnyRole(session, ['Super Admin', 'Software Director', 'Assistant Software Director'])) {
+  if (!session.capabilities.reviewAcademyApplications) {
     throw new Error('Your role cannot review Academy access requests.');
   }
   const values = new FormData(form);
@@ -2937,8 +3114,7 @@ async function saveQuizResult(lesson, result) {
 
   try {
     const session = await loadPortalSession();
-    const requiresPass = lesson.kind === 'checkpoint';
-    if (!requiresPass || result.score >= 70) {
+    if (result.score >= 70) {
       const { error } = await supabase.from('progress').insert({
         user_id: session.profile.id,
         track_slug: lesson.trackSlug,
@@ -2968,7 +3144,7 @@ async function handleQuiz(form) {
   const progress = await loadProgress(session.profile.id);
   if (progress.some((item) => item.lesson_slug === lesson.slug)) result.saved = true;
   quizResults.set(lesson.slug, result);
-  if (lesson.kind !== 'checkpoint' || result.score >= 70 || result.saved) await saveQuizResult(lesson, result);
+  if (result.score >= 70 || result.saved) await saveQuizResult(lesson, result);
   else await render();
 }
 
@@ -3152,7 +3328,7 @@ app.addEventListener('click', async (event) => {
       updateCourseModuleIndicators();
     } else if (action === 'publish-academy-course') {
       const courseId = event.target.closest('[data-course-id]')?.dataset.courseId;
-      if (courseId && window.confirm('Publish this course to learners? It must contain 20–30 complete modules with practice and knowledge checks.')) {
+      if (courseId && window.confirm('Publish this course to learners? It must contain 21-30 complete modules, 7-10 per week, and meet the lesson, lab, objective, and quiz checks.')) {
         await publishAcademyCourse(courseId);
       }
     } else if (action === 'retry-quiz') {
@@ -3186,10 +3362,8 @@ app.addEventListener('input', (event) => {
     });
     return;
   }
-  if (event.target.name === 'moduleTitle') {
-    const module = event.target.closest('[data-course-module]');
-    const summary = module?.querySelector('summary');
-    if (summary) summary.textContent = `Module ${Number(module.dataset.moduleIndex) + 1}: ${event.target.value || 'Add a module title'}`;
+  if (['moduleTitle', 'moduleWeek', 'moduleEstimatedMinutes'].includes(event.target.name)) {
+    updateCourseModuleIndicators();
   }
   if (event.target.closest('form[data-form="calculate-gpa"]')) {
     try {
@@ -3199,6 +3373,12 @@ app.addEventListener('input', (event) => {
       const message = error instanceof Error ? error.message : 'GPA could not be calculated.';
       event.target.closest('form').querySelector('[data-form-message]').innerHTML = `<p class="form-error" role="alert">${escapeHtml(message)}</p>`;
     }
+  }
+});
+
+app.addEventListener('change', (event) => {
+  if (event.target.name === 'moduleWeek' || event.target.name === 'moduleEstimatedMinutes') {
+    updateCourseModuleIndicators();
   }
 });
 

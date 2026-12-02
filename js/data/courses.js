@@ -4,6 +4,11 @@ import { module3 } from './modules/module3.js';
 import { module4 } from './modules/module4.js';
 import { module5 } from './modules/module5.js';
 import { module6 } from './modules/module6.js';
+export const ACADEMY_WEEKS = [
+    { week: 1, title: 'Foundations & Core Mechanics' },
+    { week: 2, title: 'Applied Engineering & Intermediate Systems' },
+    { week: 3, title: 'Production Architecture, Security & Capstone Project' },
+];
 const COURSE_DEFINITIONS = [
     { slug: 'python-foundations', code: 'CS-PY-101', title: 'Python Foundations', department: 'Computer Science', description: 'Learn Python syntax, variables, control flow, functions, files, and data structures.', level: 'Beginner', category: 'Computer Science' },
     { slug: 'python-applied', code: 'CS-PY-201', title: 'Applied Python Development', department: 'Computer Science', description: 'Build reusable programs using modules, APIs, testing, databases, automation, and object-oriented design.', level: 'Intermediate', category: 'Computer Science' },
@@ -570,46 +575,38 @@ function getCourseGuide(course, topic) {
 }
 function createComprehensiveLesson(course, topic, topicIndex) {
     const guide = getCourseGuide(course, topic);
-    const startNumber = course.slug === 'python-foundations' ? 11 : 1;
-    const moduleNumber = startNumber + topicIndex;
-    const stageLabel = course.level === 'Beginner'
-        ? topicIndex < 8
-            ? 'Orientation'
-            : topicIndex < 16
-                ? 'Core Skills'
-                : 'Applied Practice'
-        : course.level === 'Intermediate'
-            ? topicIndex < 8
-                ? 'Core Systems'
-                : topicIndex < 16
-                    ? 'Integration Practice'
-                    : 'Applied Mastery'
-            : topicIndex < 8
-                ? 'Advanced Theory'
-                : topicIndex < 16
-                    ? 'Complex Systems'
-                    : 'Mastery Challenge';
+    const moduleNumber = topicIndex + 1;
+    const week = Math.floor(topicIndex * 3 / course.moduleCount) + 1;
+    const weekTitle = ACADEMY_WEEKS[week - 1].title;
+    const campusScenario = course.department === 'Cybersecurity'
+        ? `A supervised NACOS UDUS practical uses an isolated lab network and synthetic account data to investigate ${topic}. Keep the scope written down, protect evidence, and test only systems the lab owns.`
+        : course.department === 'Software Engineering'
+            ? `A low-bandwidth campus service must remain understandable and recover safely when a student loses connectivity or power during ${topic}. Use synthetic records, make state changes observable, and plan a safe retry.`
+            : `A departmental practical uses synthetic course-registration or laboratory-inventory data to teach ${topic}. Define data quality rules, preserve privacy, and make the result reproducible on an ordinary student laptop.`;
     return {
         slug: `${course.slug}-module-${moduleNumber}-${topic.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`,
         trackSlug: course.slug,
+        week,
         module: `Module ${moduleNumber}: ${topic}`,
         title: `${moduleNumber}. ${topic}`,
-        duration: course.level === 'Master' ? '50 mins' : course.level === 'Intermediate' ? '45 mins' : '40 mins',
+        estimatedMinutes: 60,
+        duration: '60 mins',
         xp: course.level === 'Master' ? 180 : course.level === 'Intermediate' ? 140 : 100,
-        cohortDate: `${course.level} • ${stageLabel}`,
+        cohortDate: `Week ${week} • ${weekTitle}`,
         objectives: [
-            `Explain the purpose and terminology used in ${topic}.`,
-            `Recognize when ${topic} is appropriate and when another approach is safer.`,
-            `Complete guided implementation and debugging exercises for ${topic}.`,
-            `Explain one security, performance, or maintainability trade-off.`,
+            `Explain the model, terminology, and constraints that govern ${topic}.`,
+            `Build or configure a small, verifiable solution that applies ${topic}.`,
+            `Test normal, boundary, and failure cases and interpret the evidence.`,
+            `Justify one security, privacy, reliability, accessibility, or maintainability trade-off.`,
         ],
         sections: [
             {
-                heading: `${moduleNumber}.1 ${topic}: Concepts and Mental Model`,
+                heading: `Week ${week}: ${weekTitle} — ${topic}: Concepts and Mental Model`,
                 paragraphs: [
                     `${topic} is a core ${course.level.toLowerCase()} topic in ${course.title}. ${guide.keyIdea} Start by defining the objective, the system boundary, and what evidence will demonstrate that the solution works.`,
                     `Use the mental model relevant to this discipline: trace data through a program, packets through a topology, users through an interface, or changes through a delivery pipeline. Identify assumptions and failure points before choosing a tool.`,
                     `Key vocabulary for this lesson includes the topic itself, its inputs or prerequisites, its expected output, and its validation method. Build a short glossary as you work and connect the new terms to the previous module.`,
+                    `In practice, distinguish a correct result from a merely plausible one. State the invariants that must remain true, identify what can fail at a boundary, and choose a measurement or test that could disprove your current design.`,
                 ],
             },
             {
@@ -618,6 +615,7 @@ function createComprehensiveLesson(course, topic, topicIndex) {
                     guide.example,
                     `Work through the example in four passes: predict the result, run or simulate it, compare actual evidence with the prediction, and explain why the result occurred. Change one variable at a time so you can isolate cause and effect.`,
                     `Now reproduce the same idea from a blank file or lab topology. Do not copy the example line for line; use your own names and explain each step.`,
+                    `Campus case study: ${campusScenario} Record the assumptions that differ from a production service, including who owns the data, how a failed operation is recovered, and which actions need authorization.`,
                 ],
                 code: guide.code,
             },
@@ -628,6 +626,7 @@ function createComprehensiveLesson(course, topic, topicIndex) {
                     `Drill 2 — transfer: apply ${topic} to a different but related problem. Write down what can be reused and what assumptions must change.`,
                     `Drill 3 — troubleshoot: use a deliberately incomplete configuration, failing test, or bad input. Gather evidence, form a hypothesis, change one thing, and verify the fix.`,
                     `Drill 4 — improve: make the solution easier to understand, safer, or more efficient without changing its required behavior. Compare the before and after results.`,
+                    `Transfer check: explain how ${topic} would change if the input doubled, a dependency became unavailable, or a teammate had to maintain the result next semester.`,
                 ],
             },
             {
@@ -636,39 +635,40 @@ function createComprehensiveLesson(course, topic, topicIndex) {
                     `Common risk to avoid: ${guide.caution}`,
                     `Self-check: Can you define ${topic} without notes? Can you demonstrate it? Can you identify one failure condition and show how you would verify a correction? If not, repeat the relevant drill before moving on.`,
                     `Peer review: demonstrate the result to a partner and ask them to challenge one assumption. Record the feedback and one improvement. Keep screenshots, test output, or configuration notes in your course portfolio.`,
+                    `Do not treat a successful demonstration as proof of universal correctness. State what was not tested, protect any identifying information, and describe a safe rollback or recovery path before using a similar design outside the lab.`,
                 ],
             },
         ],
-        labTask: `${guide.practice} Submit a short lab record containing: objective and assumptions; the artifact you built (code, topology, test plan, prototype, or analysis); evidence from at least three test cases; one failure you diagnosed; and a reflection on safety, accessibility, security, or maintainability.`,
+        labTask: `Estimated hands-on time: 35-45 minutes. 1) Spend 5 minutes writing the goal, assumptions, and expected result for ${topic}. 2) Spend 15-20 minutes building the artifact: ${guide.practice} 3) Spend 10 minutes testing a normal case, a boundary case, and a failure case; save the commands, screenshots, test output, or analysis. 4) Spend 5-10 minutes diagnosing one issue, documenting a safe recovery, and explaining one design trade-off. Complete this in a local project, simulator, or synthetic dataset; do not use real student records or systems without authorization.`,
         summaryParagraphs: [
-            `${topic} is one component of the larger ${course.title} pathway. The essential method is to understand the problem, select an appropriate model, apply the technique, and verify the result using evidence rather than intuition.`,
-            `The four practice drills deliberately move from guided work to transfer, troubleshooting, and improvement. This sequence develops independent problem solving and produces portfolio evidence that a learner can explain—not just a copied result.`,
-            `Before leaving this module, record the key terms, the main procedure, one common mistake, and your lab evidence. The next modules build on this work; the unit checkpoint later assesses how well you can connect related topics.`,
+            `Key takeaway: model ${topic} explicitly, write down its constraints, and verify behavior with evidence rather than intuition.`,
+            `Key takeaway: test an ordinary case, a boundary case, and a failure path; use the result to improve the design without hiding errors.`,
+            `Key takeaway: preserve reproducible lab notes, protect private data, and state limitations. The Week ${week} checkpoint assesses whether you can connect this work to the other weekly modules.`,
         ],
         quiz: [
             {
-                question: `Which statement best captures the key idea of ${topic}?`,
+                question: `A NACOS UDUS student team is building a synthetic lab project around ${topic}. Which first action is the strongest engineering choice?`,
                 options: [guide.keyIdea, 'Memorize commands without understanding the result', 'Skip validation because examples always work', 'Use the most complex tool available'],
                 correctIndex: 0,
-                explanation: guide.keyIdea,
+                explanation: `${guide.keyIdea} Starting with the model and constraints makes the implementation testable.`,
             },
             {
-                question: `What is a useful first way to practice ${topic}?`,
-                options: ['Copy an answer without checking it', 'Use a small example and verify its behavior', 'Ignore the expected outcome', 'Test only the easiest case'],
+                question: `The first local test for ${topic} works, but the result changes when an input is empty or a dependency is unavailable. What should the learner do next?`,
+                options: ['Assume the first result proves the system is correct', 'Create a boundary/failure test, gather evidence, and revise one assumption at a time', 'Delete the test and continue', 'Move the work directly to production'],
                 correctIndex: 1,
-                explanation: 'A small verified example exposes how the concept works and gives a baseline for further practice.',
+                explanation: 'Boundary and failure tests expose hidden assumptions; changing one variable at a time makes diagnosis more reliable.',
             },
             {
-                question: 'Why is edge-case practice important?',
-                options: ['It makes code permanently correct', 'It reveals assumptions and failure conditions', 'It removes the need for tests', 'It always improves performance'],
+                question: `A teammate reviews the ${topic} lab and asks whether it handles a realistic campus edge case. Which evidence is most useful?`,
+                options: ['A claim that the example ran once', 'A repeatable test case, observed result, and explanation of the remaining limitation', 'A screenshot with no inputs or context', 'A longer code listing without tests'],
                 correctIndex: 1,
-                explanation: 'Edge cases challenge assumptions and expose behavior that normal examples may conceal.',
+                explanation: 'Review evidence should let another person reproduce the case and understand both behavior and limitations.',
             },
             {
-                question: 'What makes a lab solution ready for review?',
-                options: ['It contains no explanations', 'It is untested and undocumented', 'It includes evidence, clear reasoning, and documented limitations', 'It has only final output'],
-                correctIndex: 2,
-                explanation: 'Reviewable work should show how it was tested and explain decisions, assumptions, and limitations.',
+                question: `Which practice is safest when the ${topic} exercise resembles a real student or campus system?`,
+                options: ['Use copied personal records to make the example realistic', 'Use synthetic data and an isolated or explicitly authorized lab', 'Publish credentials with the code', 'Run unreviewed changes against the live service'],
+                correctIndex: 1,
+                explanation: 'Synthetic data and an authorized lab preserve privacy and prevent practice work from affecting real services.',
             },
         ],
     };
@@ -682,7 +682,8 @@ const generatedLessons = COURSE_DEFINITIONS.flatMap((course) => {
         'Automation', 'Real-World Integration', 'Quality Assurance', 'Troubleshooting',
         'Case Study', 'Capstone Planning', 'Capstone Implementation', 'Mastery Review',
     ];
-    return topics.map((topic, topicIndex) => createComprehensiveLesson(course, topic, topicIndex));
+    const courseWithModuleCount = { ...course, moduleCount: topics.length };
+    return topics.map((topic, topicIndex) => createComprehensiveLesson(courseWithModuleCount, topic, topicIndex));
 });
 const pythonAdvancedLessons = [
     {
@@ -805,75 +806,70 @@ const pythonAdvancedLessons = [
         ],
     },
 ];
-const courseContentLessons = [
-    module1,
-    module2,
-    module3,
-    module4,
-    module5,
-    module6,
-    ...pythonAdvancedLessons.filter((lesson) => lesson.trackSlug === 'python-foundations'),
-    ...generatedLessons,
-];
-const UNIT_MODULE_COUNT = 6;
-function createUnitCheckpoint(trackSlug, unitNumber, unitLessons, allTrackLessons, isFinalUnit) {
+const courseContentLessons = generatedLessons;
+function createUnitCheckpoint(trackSlug, weekNumber, weekLessons, allTrackLessons, isFinalWeek) {
     const track = TRACKS.find((item) => item.slug === trackSlug);
-    const quiz = isFinalUnit
+    const quiz = isFinalWeek
         ? [
             ...allTrackLessons.flatMap((lesson) => lesson.quiz.slice(0, 1)),
-            ...unitLessons.flatMap((lesson) => lesson.quiz.slice(1, 2)),
+            ...weekLessons.flatMap((lesson) => lesson.quiz.slice(1, 2)),
         ]
-        : unitLessons.flatMap((lesson) => lesson.quiz.slice(0, 2));
-    const titles = unitLessons.map((lesson) => lesson.title);
+        : weekLessons.flatMap((lesson) => lesson.quiz.slice(0, 2));
+    const weekTitle = ACADEMY_WEEKS[weekNumber - 1].title;
+    const titles = weekLessons.map((lesson) => lesson.title);
     return {
-        slug: `${trackSlug}-unit-${unitNumber}-checkpoint`,
+        slug: `${trackSlug}-week-${weekNumber}-checkpoint`,
         trackSlug,
         kind: 'checkpoint',
-        unitNumber,
-        module: isFinalUnit ? 'Final Course Assessment' : `Unit ${unitNumber}: Checkpoint Assessment`,
-        title: isFinalUnit ? `${track?.title ?? trackSlug}: Final Course Assessment` : `Unit ${unitNumber} Assessment: ${titles[0]} to ${titles[titles.length - 1]}`,
-        duration: isFinalUnit ? '60 mins' : '45 mins',
-        xp: isFinalUnit ? 500 : 250,
-        cohortDate: isFinalUnit ? 'Final Assessment • Course Completion' : `Unit ${unitNumber} • Checkpoint`,
+        week: weekNumber,
+        unitNumber: weekNumber,
+        module: isFinalWeek ? 'Final Week 3 Capstone Checkpoint' : `End-of-Week ${weekNumber} Checkpoint`,
+        title: isFinalWeek
+            ? `${track?.title ?? trackSlug}: Final Week 3 Capstone Checkpoint`
+            : `End-of-Week ${weekNumber} Checkpoint: ${weekTitle}`,
+        estimatedMinutes: isFinalWeek ? 90 : 60,
+        duration: isFinalWeek ? '90 mins' : '60 mins',
+        xp: isFinalWeek ? 500 : 250,
+        cohortDate: `Week ${weekNumber} • ${weekTitle}`,
         objectives: [
-            isFinalUnit
-                ? `Integrate learning across all ${allTrackLessons.length} course modules.`
-                : `Connect and apply the ${unitLessons.length} modules in Unit ${unitNumber}.`,
-            isFinalUnit
-                ? 'Demonstrate course-wide understanding through the final examination and portfolio reflection.'
-                : 'Demonstrate understanding through a cumulative, topic-based assessment.',
+            isFinalWeek
+                ? `Integrate learning across all ${allTrackLessons.length} course modules and deliver the course capstone.`
+                : `Connect and apply the ${weekLessons.length} modules in Week ${weekNumber}.`,
+            isFinalWeek
+                ? 'Demonstrate course-wide understanding through a scenario-based assessment and portfolio reflection.'
+                : 'Demonstrate understanding through a cumulative, scenario-based assessment.',
             'Review explanations and retry the checkpoint if the 70% pass mark is not reached.',
         ],
         sections: [
             {
-                heading: isFinalUnit ? 'Final Course Learning Outcomes' : `Unit ${unitNumber} Learning Outcomes`,
+                heading: isFinalWeek ? 'Final Week 3 Capstone Outcomes' : `Week ${weekNumber} Learning Outcomes`,
                 paragraphs: [
-                    isFinalUnit
-                        ? `This final assessment samples the complete ${track?.title ?? trackSlug} curriculum. Review all units and be ready to apply concepts together, not just recall isolated definitions.`
-                        : `This checkpoint covers ${track?.title ?? trackSlug}. Review the modules below and be ready to connect their concepts rather than recall isolated definitions.`,
-                    ...(isFinalUnit ? allTrackLessons : unitLessons).map((lesson, index) => `${index + 1}. ${lesson.title}`),
+                    isFinalWeek
+                        ? `This final assessment samples the complete ${track?.title ?? trackSlug} curriculum. Review all three weeks and apply concepts together rather than recall isolated definitions.`
+                        : `This checkpoint covers ${track?.title ?? trackSlug} Week ${weekNumber}: ${weekTitle}. Connect the module concepts and explain the evidence behind your decisions.`,
+                    ...(isFinalWeek ? allTrackLessons : weekLessons).map((lesson, index) => `${index + 1}. ${lesson.title}`),
                 ],
             },
             {
                 heading: 'Assessment Instructions',
                 paragraphs: [
-                    isFinalUnit
+                    isFinalWeek
                         ? `Answer all ${quiz.length} questions. A score of 70% or higher completes the course; a lower score gives feedback and allows another attempt.`
-                        : `Answer all ${quiz.length} questions. You may revisit the unit lessons before submitting. A score of 70% or higher unlocks the next unit; a lower score gives feedback and allows another attempt.`,
+                        : `Answer all ${quiz.length} questions. You may revisit Week ${weekNumber} lessons before submitting. A score of 70% or higher unlocks the next week; a lower score gives feedback and allows another attempt.`,
                     'Use your own notes and practice work to prepare. Assessment results complement, but do not replace, the hands-on labs and portfolio evidence.',
                 ],
             },
         ],
-        labTask: isFinalUnit
-            ? `Final course portfolio: submit the course capstone named in the final learning module, a concise project report, evidence from at least five tests or review cases, a reflection on safety and accessibility, and a short demonstration or presentation. The department can use this evidence alongside the final assessment when setting its certificate policy.`
-            : `Before taking the checkpoint, select one practical artifact from this unit and explain how it works, what you tested, what limitation remains, and how you would improve it. Save this evidence in your course portfolio.`,
+        labTask: isFinalWeek
+            ? `Final course portfolio: submit the capstone named in the final learning modules, a concise project report, evidence from at least five tests or review cases, a reflection on safety and accessibility, and a short demonstration or presentation.`
+            : `Before taking this checkpoint, select one practical artifact from Week ${weekNumber} and explain how it works, what you tested, what limitation remains, and how you would improve it. Save the evidence in your course portfolio.`,
         summaryParagraphs: [
-            isFinalUnit
-                ? `The final assessment consolidates the full ${track?.title ?? trackSlug} pathway and provides a course-completion checkpoint.`
-                : `Unit ${unitNumber} checkpoint consolidates ${titles.join('; ')}. Revisit any topic where you cannot explain the reasoning behind an answer.`,
-            isFinalUnit
+            isFinalWeek
+                ? `The final assessment consolidates the full ${track?.title ?? trackSlug} pathway and evaluates the capstone alongside course-wide understanding.`
+                : `Week ${weekNumber} checkpoint consolidates ${titles.join('; ')}. Revisit any topic where you cannot explain the reasoning behind an answer.`,
+            isFinalWeek
                 ? 'Keep the capstone and assessment evidence together for instructor review and any department-approved certificate criteria.'
-                : 'After passing, continue to the next unit. If you need another attempt, review feedback and practice the related concepts first.',
+                : 'After passing, continue to the next week. If you need another attempt, review feedback and practice the related concepts first.',
         ],
         quiz,
     };
@@ -887,14 +883,14 @@ export const LESSONS = (() => {
     }
     return Array.from(lessonsByTrack.entries()).flatMap(([trackSlug, trackLessons]) => {
         const unitizedLessons = [];
-        for (let offset = 0; offset < trackLessons.length; offset += UNIT_MODULE_COUNT) {
-            const unitNumber = Math.floor(offset / UNIT_MODULE_COUNT) + 1;
-            const unitLessons = trackLessons.slice(offset, offset + UNIT_MODULE_COUNT);
-            unitizedLessons.push(...unitLessons.map((lesson) => ({
+        for (let weekNumber = 1; weekNumber <= 3; weekNumber += 1) {
+            const weekLessons = trackLessons.filter((lesson) => lesson.week === weekNumber);
+            if (!weekLessons.length) continue;
+            unitizedLessons.push(...weekLessons.map((lesson) => ({
                 ...lesson,
                 kind: 'module',
-                unitNumber,
-            })), createUnitCheckpoint(trackSlug, unitNumber, unitLessons, trackLessons, offset + unitLessons.length === trackLessons.length));
+                unitNumber: weekNumber,
+            })), createUnitCheckpoint(trackSlug, weekNumber, weekLessons, trackLessons, weekNumber === 3));
         }
         return unitizedLessons;
     });
