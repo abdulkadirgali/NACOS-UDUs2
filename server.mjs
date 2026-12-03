@@ -18,9 +18,17 @@ const types = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
 };
+const securityHeaders = {
+  'Content-Security-Policy': "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://esm.sh; style-src 'self' 'unsafe-inline'; img-src 'self' https://xkaghmlpzfwgsyuqkfig.supabase.co; connect-src 'self' https://xkaghmlpzfwgsyuqkfig.supabase.co https://esm.sh; font-src 'self'; worker-src 'self' blob:",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+};
 
 export function createStaticServer() {
   return createServer((request, response) => {
+    for (const [name, value] of Object.entries(securityHeaders)) response.setHeader(name, value);
     if (!['GET', 'HEAD'].includes(request.method ?? '')) {
       response.writeHead(405, { Allow: 'GET, HEAD' }).end('Method not allowed');
       return;
@@ -64,7 +72,6 @@ export function createStaticServer() {
     const headers = {
       'Cache-Control': 'no-store',
       'Content-Type': types[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
-      'X-Content-Type-Options': 'nosniff',
     };
     if (request.method === 'HEAD') {
       response.writeHead(200, headers).end();
