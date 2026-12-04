@@ -806,4 +806,27 @@ pre { overflow-x: auto; margin: 10px 0 0; padding: 16px; border-radius: 10px; ba
   .testimonial-card { min-height: 280px; }
 }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+
+.hidden { display: none !important; }
+
+.academy-btn { margin-left: 10px; }
+
+/* 4D effects on all cards */
+[data-four-d-card="true"] {
+  transform-style: preserve-3d;
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+  will-change: transform;
+  cursor: pointer;
+}
+[data-four-d-card="true"]:hover {
+  transform: translateZ(20px);
+  box-shadow: 0 20px 40px rgba(0,0,0,0.15);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-four-d-card="true"] {
+    transform: none !important;
+    will-change: auto !important;
+    transition: none !important;
+  }
+}
 }

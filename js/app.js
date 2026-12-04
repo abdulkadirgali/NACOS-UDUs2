@@ -634,7 +634,7 @@ function portalNav(session, activePage) {
   const features = PORTAL_FEATURES.filter((feature) =>
     hasFeatureAccess(feature, session)
     && isPortalMenuVisible(feature, session)
-    && (feature.slug !== 'academy' || session.capabilities.manageAcademyCourses || session.capabilities.reviewAcademyApplications || (session.roles.includes('Student') && session.profile.academy_approved)),
+    && feature.slug !== 'academy',
   );
   const groups = [...new Set(features.map((feature) => feature.group))];
   const route = currentRoute();
@@ -667,11 +667,25 @@ function portalNav(session, activePage) {
 
 function portalLayout(session, activePage, body) {
   const profile = session.profile;
+  const isAcademyApproved = session.roles.includes('Student') && session.profile.academy_approved;
+  const hasPendingRequest = session.profile && session.profile.academy_approved === false && session.profile.admission_number;
   return `<header class="site-header">
     <div class="header-row">
       ${link('portal', '<img class="brand-logo" src="./public/nacos-logo.png" alt=""><span><span class="brand-name">NACOS <span>UDUS</span></span><span class="brand-subtitle">Student Digital Campus</span></span>', 'brand')}
-      <div class="header-actions">${button('toggle-sidebar', 'Menu', 'button secondary menu-toggle', 'aria-controls="portal-sidebar" aria-expanded="false"')}<span class="meta user-name">${escapeHtml(profile.full_name)} · ${escapeHtml(session.role)}</span>${button('sign-out', 'Sign out', 'button secondary')}</div>
+      <div class="header-actions">${button('toggle-sidebar', 'Menu', 'button secondary menu-toggle', 'aria-controls="portal-sidebar" aria-expanded="false"')}<span class="meta user-name">${escapeHtml(profile.full_name)} · ${escapeHtml(session.role)}</span>${isAcademyApproved ? link('academy', 'Academy', 'button gold academy-btn', 'data-four-d-card="true"') : button('toggle-academy-form', 'Academy', 'button secondary academy-btn', 'data-action="toggle-academy-form" data-four-d-card="true"')}${button('sign-out', 'Sign out', 'button secondary')}</div>
     </div>
+    ${!isAcademyApproved ? `<section id="academy-apply-form" class="hidden" style="padding:0 20px 20px;">
+      <form class="form card" data-form="request-academy-access" style="max-width:480px;">
+        <p class="eyebrow">Apply for NACOS Academy</p>
+        <h2 style="margin-top:6px">Academy Access Application</h2>
+        <label>Full name<input class="form-control" name="fullName" type="text" autocomplete="name" minlength="2" maxlength="120" required></label>
+        <label>Phone number<input class="form-control" name="phoneNumber" type="tel" autocomplete="tel" placeholder="+234 800 000 0000" minlength="10" maxlength="20" required></label>
+        <label>Admission number<input class="form-control" name="admissionNumber" type="text" autocomplete="off" placeholder="YY + department code + serial (e.g. 2512106001)" pattern="[0-9]{10}" maxlength="10" required></label>
+        <label>Statement<textarea class="form-control" name="statement" rows="3" maxlength="500" required placeholder="Why do you want to join the NACOS Academy?"></textarea></label>
+        <div data-form-message></div><button class="button gold" type="submit">Submit Application</button>
+      </form>
+      <p class="form-hint" style="margin-top:12px">Your application will be reviewed by an admin. You will be notified of the decision.</p>
+    </section>` : ''}
   </header>
   <main class="page container"><div class="portal-layout">${portalNav(session, activePage)}<section class="portal-content">${body}<div class="action-message" data-action-message aria-live="polite"></div></section></div></main>`;
 }
@@ -781,7 +795,7 @@ async function portalDashboard(session) {
       <span class="role-chip">${escapeHtml(session.role)} access</span>
     </section>
     <div class="grid four" style="margin-top:16px">
-      <article class="card stat-card"><span class="stat-label">Admission number</span><span class="stat-value">${escapeHtml(profile.admission_number || 'Not applicable')}</span><span class="stat-note">${profile.admission_number ? 'Original intake identity' : 'No student admission record'}</span></article>
+      ${hasAnyRole(session, ['Super Admin']) ? `<article class="card stat-card"><span class="stat-label">Admission number</span><span class="stat-value">${escapeHtml(profile.admission_number || 'Not applicable')}</span><span class="stat-note">${profile.admission_number ? 'Original intake identity' : 'No student admission record'}</span></article>` : ''}
       <article class="card stat-card"><span class="stat-label">Current level</span><span class="stat-value">${escapeHtml(profile.current_level || 'Not recorded')}</span><span class="stat-note">${escapeHtml(profile.academic_session || 'Academic session not recorded')}</span></article>
       <article class="card stat-card"><span class="stat-label">Academy progress</span><span class="stat-value">${escapeHtml(progressCount)}</span><span class="stat-note">${modules} modules across ${courseCount} courses</span></article>
       <article class="card stat-card"><span class="stat-label">Portal status</span><span class="stat-value">Account active</span><span class="stat-note">Role-controlled services</span></article>
@@ -799,7 +813,7 @@ function profilePage(session) {
   const student = session.roles.includes('Student');
   const fields = [
     ['Full name', profile.full_name],
-    ['Admission number', profile.admission_number || 'Not applicable'],
+    ...(hasAnyRole(session, ['Super Admin']) ? [['Admission number', profile.admission_number || 'Not applicable']] : []),
     ['Department', profile.department || 'Not applicable'],
     ['Original intake year', profile.entry_year || 'Not applicable'],
     ['Current level', profile.current_level || 'Not recorded'],
@@ -1527,9 +1541,13 @@ async function academyAdminPage(session) {
       <select class="form-control" name="status" aria-label="Decision for ${escapeHtml(profile?.full_name || 'student')}"><option value="approved">Approve</option><option value="denied">Deny</option></select>
       <input class="form-control" name="reason" minlength="8" maxlength="240" placeholder="Decision reason" required>
       <button class="button compact-button" type="submit">Save decision</button><div data-form-message></div>
-    </form>` : `<span class="status-chip ${request.status === 'approved' ? 'status-active' : 'status-warning'}">${escapeHtml(request.status)}</span>`;
+    </form>` : request.status === 'approved' ? `<div style="display:flex;gap:8px;align-items:center;">
+      <span class="status-chip status-active">Approved</span>
+      <button class="button secondary compact-button" data-action="revoke-academy-access" data-user-id="${escapeHtml(request.user_id)}" title="Remove from academy">Remove</button>
+    </div>` : `<span class="status-chip ${request.status === 'approved' ? 'status-active' : 'status-warning'}">${escapeHtml(request.status)}</span>`;
     return `<article class="card request-card"><div><h3>${escapeHtml(details.fullName || profile?.full_name || 'Unknown account')}</h3>
       <p>${escapeHtml(details.email || 'No email provided')} · ${escapeHtml(details.applicantType === 'external-learner' ? 'External learner' : 'NACOS student')}</p>
+      <p>${escapeHtml(details.phoneNumber || 'No phone number provided')}</p>
       <p>${escapeHtml(details.department || profile?.department || 'Department not provided')} · Level ${escapeHtml(details.currentLevel || profile?.current_level || 'Not recorded')} · ${escapeHtml(details.academicSession || profile?.academic_session || 'Session not provided')}</p>
       <p>${escapeHtml(details.admissionNumber || profile?.admission_number || 'No admission number provided')} · Requested ${escapeHtml(new Date(request.requested_at).toLocaleDateString())}</p>
       <p><strong>Application statement:</strong> ${escapeHtml(details.statement || 'No statement was included.')}</p>
@@ -4539,32 +4557,32 @@ async function handleAcademyDecision(form) {
   await render();
 }
 
+async function revokeAcademyAccess(userId) {
+  const session = await loadPortalSession();
+  if (!session.capabilities.reviewAcademyApplications) {
+    throw new Error('Your role cannot manage Academy access.');
+  }
+  if (!window.confirm('Remove this user from the NACOS Academy? They will lose access to all courses.')) return;
+  const { error } = await supabase.from('academy_enrollments').delete()
+    .eq('user_id', userId)
+    .eq('track_slug', 'academy-access');
+  if (error) throw error;
+  await render();
+}
+
 async function requestAcademyAccess(form) {
   const session = await loadPortalSession();
   if (!session.roles.includes('Student')) throw new Error('Only Student accounts may request Academy access.');
   const values = new FormData(form);
-  const applicantType = String(values.get('applicantType') || '');
   const fullName = String(values.get('fullName') || '').trim();
+  const phoneNumber = String(values.get('phoneNumber') || '').trim();
   const email = String(session.user.email || '').trim().toLowerCase();
-  const department = String(values.get('department') || '');
-  const currentLevel = String(values.get('currentLevel') || '');
   const admissionNumber = String(values.get('admissionNumber') || '').trim();
-  const academicSession = String(values.get('academicSession') || '').trim();
   const statement = String(values.get('statement') || '').trim();
-  const departments = ['Computer Science', 'Software Engineering', 'Cybersecurity', 'External learner'];
-  const levels = ['100', '200', '300', '400', '500', 'External learner', 'Not applicable'];
-  if (!['nacos-student', 'external-learner'].includes(applicantType)) throw new Error('Choose a valid applicant type.');
   if (fullName.length < 2 || fullName.length > 120) throw new Error('Enter a name between 2 and 120 characters.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Your account needs a valid email address to apply.');
-  if (!departments.includes(department) || !levels.includes(currentLevel)) throw new Error('Choose a valid department and current level.');
-  if (applicantType === 'nacos-student'
-      && (!['Computer Science', 'Software Engineering', 'Cybersecurity'].includes(department)
-        || !['100', '200', '300', '400', '500', 'Not applicable'].includes(currentLevel))) {
-    throw new Error('NACOS student applications require a valid department and current level.');
-  }
-  if ((admissionNumber && !/^[0-9]{10}$/.test(admissionNumber)) || academicSession.length > 20) {
-    throw new Error('Use the 10-digit NACOS admission format or leave the number blank for external learners.');
-  }
+  if (!/^\+?[0-9]{10,15}$/.test(phoneNumber)) throw new Error('Enter a valid phone number (10-15 digits, optional + prefix).');
+  if (!/^[0-9]{10}$/.test(admissionNumber)) throw new Error('Enter a valid 10-digit NACOS admission number.');
   if (statement.length < 20 || statement.length > 1000) throw new Error('Write an application statement between 20 and 1000 characters.');
   const submit = form.querySelector('[type="submit"]');
   if (submit?.disabled) return;
@@ -4581,12 +4599,13 @@ async function requestAcademyAccess(form) {
       application_details: {
         fullName,
         email,
-        applicantType,
-        department,
+        phoneNumber,
         admissionNumber,
-        currentLevel,
-        academicSession,
         statement,
+        applicantType: 'nacos-student',
+        department: 'Computer Science',
+        currentLevel: 'Not applicable',
+        academicSession: '',
       },
     }, { onConflict: 'user_id,track_slug' });
     if (error) throw error;
@@ -4713,7 +4732,7 @@ async function render() {
   if (typeof html === 'string') {
     app.innerHTML = html;
     startCbtCountdown();
-    if (page === 'home') initHomepage4DEffects();
+    initHomepage4DEffects();
   }
 }
 
@@ -4759,6 +4778,15 @@ app.addEventListener('click', async (event) => {
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (!action) return;
   try {
+    if (action === 'toggle-academy-form') {
+      const formSection = document.querySelector('#academy-apply-form');
+      if (formSection) {
+        const isHidden = formSection.classList.contains('hidden');
+        formSection.classList.toggle('hidden', !isHidden);
+        if (isHidden) formSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      return;
+    }
     if (action === 'toggle-sidebar' || action === 'close-sidebar') {
       const sidebar = document.querySelector('#portal-sidebar');
       const open = action === 'toggle-sidebar' && !sidebar?.classList.contains('is-open');
@@ -4875,6 +4903,9 @@ app.addEventListener('click', async (event) => {
       if (courseId && window.confirm('Publish this course to learners? It must contain 21-30 complete modules, 7-10 per week, and meet the lesson, lab, objective, and quiz checks.')) {
         await publishAcademyCourse(courseId);
       }
+    } else if (action === 'revoke-academy-access') {
+      const target = event.target.closest('[data-user-id]');
+      if (target) await revokeAcademyAccess(target.dataset.userId);
     } else if (action === 'retry-quiz') {
       const slug = currentRoute().params.get('slug');
       quizResults.delete(slug);
@@ -5047,9 +5078,10 @@ app.addEventListener('pointerleave', (event) => {
 function initHomepage4DEffects() {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
-  const fourDSections = document.querySelectorAll('[data-four-d="true"]');
+  // Group cards by their nearest [data-four-d="true"] section ancestor for pointer tracking
+  const sections = document.querySelectorAll('[data-four-d="true"]');
 
-  fourDSections.forEach(section => {
+  sections.forEach(section => {
     const intensity = parseFloat(section.dataset.intensity || '5');
     const cards = section.querySelectorAll('[data-four-d-card="true"]');
     let sectionBounds = null;
@@ -5077,6 +5109,25 @@ function initHomepage4DEffects() {
       });
       sectionBounds = null;
     });
+  });
+
+  // Also apply global hover 4D lift to any [data-four-d-card="true"] not inside a section
+  const allCards = document.querySelectorAll('[data-four-d-card="true"]');
+  allCards.forEach(card => {
+    if (!card.closest('[data-four-d="true"]')) {
+      card.addEventListener('pointermove', (e) => {
+        if (e.pointerType === 'touch') return;
+        const rect = card.getBoundingClientRect();
+        const x = (e.clientX - rect.left) / rect.width;
+        const y = (e.clientY - rect.top) / rect.height;
+        const rotateY = (x - 0.5) * 10;
+        const rotateX = (0.5 - y) * 10;
+        card.style.transform = `perspective(1000px) rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg) translateZ(20px)`;
+      });
+      card.addEventListener('pointerleave', () => {
+        card.style.transform = '';
+      });
+    }
   });
 
   // Hero float animation - read from data-animation attribute on hero section
