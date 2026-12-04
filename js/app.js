@@ -681,7 +681,6 @@ function portalLayout(session, activePage, body) {
         <label>Full name<input class="form-control" name="fullName" type="text" autocomplete="name" minlength="2" maxlength="120" required></label>
         <label>Phone number<input class="form-control" name="phoneNumber" type="tel" autocomplete="tel" placeholder="+234 800 000 0000" minlength="10" maxlength="20" required></label>
         <label>Admission number<input class="form-control" name="admissionNumber" type="text" autocomplete="off" placeholder="YY + department code + serial (e.g. 2512106001)" pattern="[0-9]{10}" maxlength="10" required></label>
-        <label>Statement<textarea class="form-control" name="statement" rows="3" maxlength="500" required placeholder="Why do you want to join the NACOS Academy?"></textarea></label>
         <div data-form-message></div><button class="button gold" type="submit">Submit Application</button>
       </form>
       <p class="form-hint" style="margin-top:12px">Your application will be reviewed by an admin. You will be notified of the decision.</p>
@@ -4554,6 +4553,16 @@ async function handleAcademyDecision(form) {
     decision_reason: reason,
   }).eq('id', form.dataset.enrollmentId);
   if (error) throw error;
+  // Get the user_id from the enrollment to update their profile
+  const { data: enrollment } = await supabase.from('academy_enrollments')
+    .select('user_id')
+    .eq('id', form.dataset.enrollmentId)
+    .maybeSingle();
+  if (enrollment && status === 'approved') {
+    await supabase.from('profiles').update({ academy_approved: true }).eq('id', enrollment.user_id);
+  } else if (enrollment && status === 'denied') {
+    await supabase.from('profiles').update({ academy_approved: false }).eq('id', enrollment.user_id);
+  }
   await render();
 }
 
@@ -4580,12 +4589,10 @@ async function requestAcademyAccess(form) {
   const phoneNumber = String(values.get('phoneNumber') || '').trim();
   const email = String(session.user.email || '').trim().toLowerCase();
   const admissionNumber = String(values.get('admissionNumber') || '').trim();
-  const statement = String(values.get('statement') || '').trim();
   if (fullName.length < 2 || fullName.length > 120) throw new Error('Enter a name between 2 and 120 characters.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Your account needs a valid email address to apply.');
   if (!/^\+?[0-9]{10,15}$/.test(phoneNumber)) throw new Error('Enter a valid phone number (10-15 digits, optional + prefix).');
   if (!/^[0-9]{10}$/.test(admissionNumber)) throw new Error('Enter a valid 10-digit NACOS admission number.');
-  if (statement.length < 20 || statement.length > 1000) throw new Error('Write an application statement between 20 and 1000 characters.');
   const submit = form.querySelector('[type="submit"]');
   if (submit?.disabled) return;
   if (submit) submit.disabled = true;
@@ -4603,7 +4610,6 @@ async function requestAcademyAccess(form) {
         email,
         phoneNumber,
         admissionNumber,
-        statement,
         applicantType: 'nacos-student',
         department: 'Computer Science',
         currentLevel: 'Not applicable',
