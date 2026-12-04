@@ -1,6 +1,6 @@
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config.js';
 import { parseAdmissionNumber } from './data/admission.js';
-import { createQuestionDrafts, extractPdfText } from './data/pdfQuestions.js';
+import { createQuestionDrafts, extractPdfText, createEnhancedQuestionDrafts, getGenerationMethods, getQuestionTypes, validateQuestionDraft } from './data/pdfQuestions.js';
 import { normalizeGoogleDriveShareUrl } from './data/googleDrive.js';
 import { normalizeClassInviteUrl, safeInternalHref } from './data/externalUrls.js';
 import { ACADEMY_WEEKS, LESSONS, TRACKS } from './data/courses.js';
@@ -1034,73 +1034,266 @@ async function portalMenuSettingsPage(session) {
 
 async function resourceCentrePage(session, archiveOnly = false) {
   const isAdmin = hasAnyRole(session, ['Super Admin']);
+  const isClassRep = hasAnyRole(session, ['Class Representative']);
+  const canUpload = isAdmin || isClassRep;
+  
   let resourceQuery = supabase.from('campus_resources')
-    .select('id, title, description, department, course_code, academic_level, session, category, storage_path, drive_url, visibility, status, created_at')
+    .select('id, title, description, department, course_code, academic_level, session, category, storage_path, drive_url, visibility, status, created_at, uploaded_by, file_type, version, parent_resource_id, extracted_text, text_extracted_at, file_size, original_filename')
     .order('created_at', { ascending: false });
   if (archiveOnly) resourceQuery = resourceQuery.eq('category', 'NACOS Archive');
   const { data: resources, error } = await resourceQuery;
   if (error) throw error;
 
-  const cards = await Promise.all((resources ?? []).map(async (resource) => {
+  // Fetch uploader names for Super Admin view
+  let uploaderNames = new Map();
+  if (isAdmin && resources?.length) {
+    const uploaderIds = [...new Set(resources.map(r => r.uploaded_by).filter(Boolean))];
+    if (uploaderIds.length) {
+      const { data: profiles } = await supabase.from('profiles')
+        .select('id, full_name, admission_number')
+        .in('id', uploaderIds);
+      if (profiles) {
+        for (const p of profiles) {
+          uploaderNames.set(p.id, `${p.full_name || 'Unknown'} (${p.admission_number || 'N/A'})`);
+        }
+      }
+    }
+  }
+
+  // Group resources by parent_resource_id for versioning display
+  const resourceMap = new Map();
+  const rootResources = [];
+  for (const resource of resources ?? []) {
+    const key = resource.parent_resource_id || resource.id;
+    if (!resourceMap.has(key)) {
+      resourceMap.set(key, []);
+    }
+    resourceMap.get(key).push(resource);
+  }
+  
+  // Sort versions within each group (newest first)
+  for (const [key, versions] of resourceMap) {
+    versions.sort((a, b) => b.version - a.version);
+    rootResources.push(versions[0]); // Show latest version by default
+  }
+
+  const cards = await Promise.all(rootResources.map(async (resource) => {
+    const versions = resourceMap.get(resource.parent_resource_id || resource.id) || [resource];
     let downloadUrl = '';
+    let previewUrl = '';
+    const isPdf = resource.file_type === 'pdf' || resource.storage_path?.endsWith('.pdf');
+    
     if (resource.drive_url && (resource.status === 'published' || isAdmin)) {
       downloadUrl = normalizeGoogleDriveShareUrl(resource.drive_url);
+      if (isPdf || resource.drive_url.includes('/file/d/')) {
+        const fileIdMatch = resource.drive_url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+        if (fileIdMatch) {
+          previewUrl = `https://drive.google.com/file/d/${fileIdMatch[1]}/preview`;
+        }
+      }
     } else if (resource.storage_path && (resource.status === 'published' || isAdmin)) {
       const { data, error: urlError } = await supabase.storage
         .from('nacos-campus-resources')
         .createSignedUrl(resource.storage_path, 300);
       if (urlError) throw urlError;
       downloadUrl = data.signedUrl;
+      if (isPdf) {
+        previewUrl = data.signedUrl;
+      }
     }
+    
+    const uploaderInfo = isAdmin && resource.uploaded_by 
+      ? `<p class="meta uploader-info">Uploaded by: ${escapeHtml(uploaderNames.get(resource.uploaded_by) || 'Unknown')}</p>`
+      : '';
+    
+    // Version badge
+    const versionBadge = versions.length > 1 
+      ? `<span class="badge version-badge" data-versions='${JSON.stringify(versions.map(v => ({id: v.id, version: v.version, status: v.status, created_at: v.created_at, file_size: v.file_size, original_filename: v.original_filename}))) }'>v${resource.version} (${versions.length} versions)</span>`
+      : `<span class="badge version-badge">v${resource.version}</span>`;
+    
     const statusControl = isAdmin
       ? `<div class="account-actions">
           ${resource.status !== 'published' ? button('resource-status', 'Publish', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}" data-next-status="published"`) : ''}
           ${resource.status !== 'archived' ? button('resource-status', 'Archive', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}" data-next-status="archived"`) : ''}
           ${resource.status !== 'draft' ? button('resource-status', 'Return to draft', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}" data-next-status="draft"`) : ''}
+          ${resource.status !== 'archived' ? button('resource-delete', 'Delete', 'button danger compact-button', `data-resource-id="${escapeHtml(resource.id)}"`) : ''}
+          ${versions.length > 1 ? button('resource-versions', 'Versions', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}"`) : ''}
+          ${isPdf && resource.storage_path ? button('resource-extract-text', 'Extract Text', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}"`) : ''}
         </div>`
+      : (isClassRep && resource.uploaded_by === session.user.id && resource.status === 'draft'
+        ? `<div class="account-actions">
+            ${button('resource-status', 'Publish', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}" data-next-status="published"`) }
+            ${button('resource-delete', 'Delete', 'button danger compact-button', `data-resource-id="${escapeHtml(resource.id)}"`) }
+            ${isPdf && resource.storage_path ? button('resource-extract-text', 'Extract Text', 'button secondary compact-button', `data-resource-id="${escapeHtml(resource.id)}"`) : ''}
+          </div>`
+        : '');
+
+    const previewButton = previewUrl && (resource.status === 'published' || isAdmin || (isClassRep && resource.uploaded_by === session.user.id))
+      ? `<button class="button secondary compact-button preview-btn" data-preview-url="${escapeHtml(previewUrl)}" data-title="${escapeHtml(resource.title)}">Preview PDF</button>`
       : '';
-    return `<article class="card request-card">
-      <div><p class="eyebrow">${escapeHtml(resource.category)} · ${escapeHtml(resource.status)}</p>
+
+    const textPreviewButton = resource.extracted_text && (resource.status === 'published' || isAdmin || (isClassRep && resource.uploaded_by === session.user.id))
+      ? `<button class="button secondary compact-button text-preview-btn" data-resource-id="${escapeHtml(resource.id)}" data-title="${escapeHtml(resource.title)}">View Extracted Text</button>`
+      : '';
+
+    const newVersionButton = isAdmin && isPdf && resource.storage_path
+      ? `<button class="button primary compact-button new-version-btn" data-resource-id="${escapeHtml(resource.id)}" data-title="${escapeHtml(resource.title)}">New Version</button>`
+      : '';
+
+    return `<article class="card request-card" data-resource-id="${escapeHtml(resource.id)}">
+      <div class="resource-header">
+        ${isAdmin ? `<input type="checkbox" class="resource-checkbox" data-action="resource-checkbox" data-resource-id="${escapeHtml(resource.id)}" aria-label="Select resource for bulk actions">` : ''}
+        <p class="eyebrow">${escapeHtml(resource.category)} · ${escapeHtml(resource.status)} ${versionBadge}</p>
         <h2>${escapeHtml(resource.title)}</h2>
-        <p>${escapeHtml(resource.description || 'No description provided.')}</p>
-        <p class="meta">${escapeHtml(resource.department || 'All departments')} · ${escapeHtml(resource.course_code || 'All courses')} · Level ${escapeHtml(resource.academic_level || 'All levels')} · ${escapeHtml(resource.session || 'All sessions')}</p>
-        ${downloadUrl ? `<a class="button secondary compact-button" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">${resource.drive_url ? 'Open Google Drive document' : 'Download file'}</a>` : '<span class="meta">Draft document — not published</span>'}
-      </div>${statusControl}
+      </div>
+      <p>${escapeHtml(resource.description || 'No description provided.')}</p>
+      <p class="meta">${escapeHtml(resource.department || 'All departments')} · ${escapeHtml(resource.course_code || 'All courses')} · Level ${escapeHtml(resource.academic_level || 'All levels')} · ${escapeHtml(resource.session || 'All sessions')}</p>
+      ${uploaderInfo}
+      <div class="resource-actions">
+        ${downloadUrl ? `<a class="button secondary compact-button" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">${resource.drive_url ? 'Open Google Drive' : 'Download file'}</a>` : '<span class="meta">Draft document — not published</span>'}
+        ${previewButton}
+        ${textPreviewButton}
+        ${newVersionButton}
+      </div>
+      ${statusControl}
     </article>`;
   }));
+  
   const title = archiveOnly ? 'NACOS Archive' : 'Resource Centre';
+  
+  // Build upload form for both Super Admins and Class Reps
+  const uploadForm = canUpload ? `<section class="card admin-section"><h2>${isAdmin ? 'Add a resource' : 'Upload a resource'}</h2>
+    <p class="form-hint">${isAdmin 
+      ? 'Add a Google Drive share link or upload a PDF file. Google Drive sharing settings control document access; portal visibility controls who can see this link here.'
+      : 'Upload a PDF file for your class. You can publish it when ready. Super Admins can also delete resources.'
+    }</p>
+    <form class="form" data-form="save-resource" enctype="multipart/form-data">
+      <label>Title<input class="form-control" name="title" minlength="2" maxlength="160" required></label>
+      <label>Description<textarea class="form-control" name="description" maxlength="1000" rows="3"></textarea></label>
+      <div class="grid two">
+        <label>Category<select class="form-control" name="category" required>
+          <option value="Lecture notes">Lecture notes</option><option value="Tutorial">Tutorial</option>
+          <option value="Practical">Practical</option><option value="Past questions">Past questions</option>
+          ${isAdmin ? '<option value="NACOS Archive">NACOS Archive</option>' : ''}
+        </select></label>
+        <label>Department<select class="form-control" name="department"><option value="">All departments</option>
+          <option>Computer Science</option><option>Software Engineering</option><option>Cybersecurity</option>
+        </select></label>
+        <label>Course code<input class="form-control" name="courseCode" maxlength="30"></label>
+        <label>Academic level<select class="form-control" name="academicLevel"><option value="">All levels</option>
+          <option>100</option><option>200</option><option>300</option><option>400</option><option>500</option>
+        </select></label>
+        <label>Academic session<input class="form-control" name="session" maxlength="20"></label>
+        <label>Visibility<select class="form-control" name="visibility"><option value="restricted">Active portal users</option><option value="public">Public</option></select></label>
+      </div>
+      <div class="upload-options">
+        <label>Google Drive link (optional)<input class="form-control" name="driveUrl" type="url" inputmode="url" placeholder="https://drive.google.com/file/d/..." maxlength="2048"></label>
+        <label>Or upload PDF file<input class="form-control" name="pdfFile" type="file" accept=".pdf"></label>
+      </div>
+      <p class="form-hint">Provide either a Google Drive link OR upload a PDF file. For CBT question generation, PDF uploads are preferred.</p>
+      <div data-form-message></div><button class="button" type="submit">${isAdmin ? 'Save resource link' : 'Upload resource'}</button>
+    </form>
+  </section>` : '';
+
+  // Bulk actions bar for Super Admins
+  const bulkActionsBar = isAdmin ? `<section class="card admin-section bulk-actions-bar hidden" id="bulk-actions-bar">
+    <div class="bulk-actions-header">
+      <span id="bulk-selected-count">0</span> resources selected
+      <button class="button secondary compact-button" id="bulk-clear-selection">Clear selection</button>
+    </div>
+    <div class="bulk-actions-buttons">
+      <button class="button secondary" id="bulk-publish" disabled>Publish selected</button>
+      <button class="button secondary" id="bulk-archive" disabled>Archive selected</button>
+      <button class="button danger" id="bulk-delete" disabled>Delete selected</button>
+    </div>
+  </section>` : '';
+
   return portalLayout(session, 'feature', `
     <section class="portal-banner"><p class="eyebrow">Learning resources</p><h1>${title}</h1>
       <p>Browse NACOS learning materials and approved historical documents. Private student data must not be uploaded.</p>
       ${archiveOnly ? link('feature', 'Open Resource Centre', 'button secondary', { slug: 'resources' }) : link('feature', 'Open NACOS Archive', 'button secondary', { slug: 'archive' })}
     </section>
-    ${isAdmin ? `<section class="card admin-section"><h2>Add a resource</h2>
-      <p class="form-hint">Add a Google Drive share link. Google Drive’s sharing settings control document access; portal visibility controls who can see this link here.</p>
-      <form class="form" data-form="save-resource">
-        <label>Title<input class="form-control" name="title" minlength="2" maxlength="160" required></label>
-        <label>Description<textarea class="form-control" name="description" maxlength="1000" rows="3"></textarea></label>
-        <label>Google Drive document link<input class="form-control" name="driveUrl" type="url" inputmode="url" placeholder="https://drive.google.com/file/d/..." maxlength="2048" required></label>
-        <p class="form-hint">Use a Google Drive file share link or a Google Docs, Sheets, Slides, or Forms link. For PDFs used to generate CBT drafts, continue using previously uploaded PDF resources.</p>
-        <div class="grid two">
-          <label>Category<select class="form-control" name="category" required>
-            <option value="Lecture notes">Lecture notes</option><option value="Tutorial">Tutorial</option>
-            <option value="Practical">Practical</option><option value="Past questions">Past questions</option>
-            <option value="NACOS Archive">NACOS Archive</option>
-          </select></label>
-          <label>Department<select class="form-control" name="department"><option value="">All departments</option>
-            <option>Computer Science</option><option>Software Engineering</option><option>Cybersecurity</option>
-          </select></label>
-          <label>Course code<input class="form-control" name="courseCode" maxlength="30"></label>
-          <label>Academic level<select class="form-control" name="academicLevel"><option value="">All levels</option>
-            <option>100</option><option>200</option><option>300</option><option>400</option><option>500</option>
-          </select></label>
-          <label>Academic session<input class="form-control" name="session" maxlength="20"></label>
-          <label>Visibility<select class="form-control" name="visibility"><option value="restricted">Active portal users</option><option value="public">Public</option></select></label>
+    ${uploadForm}
+    ${bulkActionsBar}
+    <section class="request-list" id="resource-list">
+      ${cards.join('') || `<article class="card"><p>No ${archiveOnly ? 'archive documents' : 'resources'} have been published yet.</p></article>`}
+    </section>
+    
+    <!-- PDF Preview Modal -->
+    <div id="pdf-preview-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-preview-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content pdf-preview-content">
+        <header class="modal-header">
+          <h2 id="pdf-preview-title">PDF Preview</h2>
+          <button class="modal-close" aria-label="Close preview">&times;</button>
+        </header>
+        <div class="modal-body">
+          <iframe id="pdf-preview-frame" src="" frameborder="0" style="width: 100%; height: 70vh; border: none;"></iframe>
         </div>
-        <div data-form-message></div><button class="button" type="submit">Save resource link</button>
-      </form>
-    </section>` : ''}
-    <section class="request-list">${cards.join('') || `<article class="card"><p>No ${archiveOnly ? 'archive documents' : 'resources'} have been published yet.</p></article>`}</section>
+      </div>
+    </div>
+    
+    <!-- Extracted Text Preview Modal -->
+    <div id="text-preview-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="text-preview-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content text-preview-content">
+        <header class="modal-header">
+          <h2 id="text-preview-title">Extracted Text Preview</h2>
+          <button class="modal-close" aria-label="Close preview">&times;</button>
+        </header>
+        <div class="modal-body">
+          <div class="text-preview-toolbar">
+            <button class="button secondary compact-button" id="copy-extracted-text">Copy Text</button>
+            <button class="button primary compact-button" id="generate-cbt-from-text">Generate CBT Questions</button>
+            <span class="text-stats" id="text-stats"></span>
+          </div>
+          <pre id="extracted-text-content" style="white-space: pre-wrap; max-height: 60vh; overflow: auto; font-family: monospace; font-size: 0.9rem; line-height: 1.6;"></pre>
+        </div>
+      </div>
+    </div>
+    
+    <!-- Version History Modal -->
+    <div id="version-history-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="version-history-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content version-history-content">
+        <header class="modal-header">
+          <h2 id="version-history-title">Version History</h2>
+          <button class="modal-close" aria-label="Close">&times;</button>
+        </header>
+        <div class="modal-body">
+          <table class="version-history-table">
+            <thead>
+              <tr><th>Version</th><th>Status</th><th>Date</th><th>File</th><th>Size</th><th>Actions</th></tr>
+            </thead>
+            <tbody id="version-history-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    
+    <!-- New Version Upload Modal -->
+    <div id="new-version-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="new-version-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content">
+        <header class="modal-header">
+          <h2 id="new-version-title">Upload New Version</h2>
+          <button class="modal-close" aria-label="Close">&times;</button>
+        </header>
+        <div class="modal-body">
+          <form class="form" id="new-version-form">
+            <input type="hidden" name="resourceId" id="new-version-resource-id">
+            <p>Upload a new PDF version for <strong id="new-version-resource-title"></strong>. Current version will be preserved.</p>
+            <label>New PDF file<input class="form-control" name="pdfFile" type="file" accept=".pdf" required></label>
+            <label>Change description (optional)<textarea class="form-control" name="changeDescription" rows="2" placeholder="What changed in this version?"></textarea></label>
+            <div data-form-message></div>
+            <div class="form-actions">
+              <button type="button" class="button secondary modal-close">Cancel</button>
+              <button type="submit" class="button primary">Upload New Version</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
   `);
 }
 
@@ -1360,9 +1553,23 @@ async function leaderboardPage(session) {
 
 function cbtDraftEditor() {
   if (!cbtDraft) return '';
-  const questions = cbtDraft.questions.map((question, questionIndex) => `
+  const questions = cbtDraft.questions.map((question, questionIndex) => {
+    const tags = question.tags || {};
+    const qualityScore = question.qualityScore || 0;
+    const qualityPercent = Math.round(qualityScore * 100);
+    const qualityClass = qualityPercent >= 70 ? 'quality-high' : qualityPercent >= 40 ? 'quality-medium' : 'quality-low';
+    
+    return `
     <fieldset class="card admin-section" data-cbt-question>
-      <legend>Question ${questionIndex + 1}</legend>
+      <legend>
+        Question ${questionIndex + 1}
+        <span class="question-meta">
+          ${tags.topic ? `<span class="badge badge-topic">${escapeHtml(tags.topic)}</span>` : ''}
+          ${tags.difficulty ? `<span class="badge badge-difficulty badge-${tags.difficulty}">${escapeHtml(tags.difficulty)}</span>` : ''}
+          ${tags.bloomLevel ? `<span class="badge badge-bloom">${escapeHtml(tags.bloomLevel)}</span>` : ''}
+          <span class="badge badge-quality ${qualityClass}">Quality: ${qualityPercent}%</span>
+        </span>
+      </legend>
       <label>Question text<textarea class="form-control" name="prompt-${questionIndex}" minlength="10" maxlength="1000" rows="3" required>${escapeHtml(question.prompt)}</textarea></label>
       <div class="grid two">${question.options.map((option, optionIndex) => `
         <label>Option ${optionIndex + 1}<input class="form-control" name="option-${questionIndex}-${optionIndex}" maxlength="240" value="${escapeHtml(option)}" required></label>
@@ -1370,15 +1577,33 @@ function cbtDraftEditor() {
       <label>Correct answer<select class="form-control" name="correct-${questionIndex}" required>
         ${question.options.map((option, optionIndex) => `<option value="${optionIndex}" ${question.correctOption === optionIndex ? 'selected' : ''}>Option ${optionIndex + 1}: ${escapeHtml(option)}</option>`).join('')}
       </select></label>
-      <details><summary>Review source text</summary><p>${escapeHtml(question.sourceExcerpt)}</p></details>
+      ${tags.learningObjective ? `<label>Learning Objective<textarea class="form-control" name="learningObjective-${questionIndex}" maxlength="500" rows="2" readonly>${escapeHtml(tags.learningObjective)}</textarea></label>` : ''}
+      <details><summary>Review source text</summary><p>${escapeHtml(question.sourceExcerpt || '')}</p></details>
+      ${question.distractorQuality ? `<details><summary>Distractor Quality Analysis</summary><pre>${escapeHtml(JSON.stringify(question.distractorQuality, null, 2))}</pre></details>` : ''}
+      ${question.distractorMethod ? `<p class="form-hint">Distractor method: ${escapeHtml(question.distractorMethod)}</p>` : ''}
+      <input type="hidden" name="generationMethod-${questionIndex}" value="${escapeHtml(question.generationMethod || 'template')}">
+      <input type="hidden" name="generationModel-${questionIndex}" value="${escapeHtml(question.generationModel || 'template')}">
+      <input type="hidden" name="qualityScore-${questionIndex}" value="${qualityScore}">
+      <input type="hidden" name="topic-${questionIndex}" value="${escapeHtml(tags.topic || '')}">
+      <input type="hidden" name="topicCategory-${questionIndex}" value="${escapeHtml(tags.topicCategory || '')}">
+      <input type="hidden" name="difficulty-${questionIndex}" value="${escapeHtml(tags.difficulty || '')}">
+      <input type="hidden" name="bloomLevel-${questionIndex}" value="${escapeHtml(tags.bloomLevel || '')}">
+      <input type="hidden" name="learningObjective-${questionIndex}" value="${escapeHtml(tags.learningObjective || '')}">
     </fieldset>
-  `).join('');
+  `;
+  }).join('');
+  
+  const generationMethods = getGenerationMethods();
+  const questionTypes = getQuestionTypes();
+  
   return `<section class="card admin-section"><h2>Review generated question draft</h2>
-    <p class="notice">Questions were generated locally from extracted PDF text using a free template-based method. Review every question and answer before saving or publishing; this is not AI and may produce weak distractors.</p>
+    <p class="notice">Questions were generated using <strong>${escapeHtml(cbtDraft.generationMethod || 'template')}</strong> method. Review every question and answer before saving or publishing.</p>
     <form class="form" data-form="save-cbt-assessment">
       <label>Assessment title<input class="form-control" name="title" minlength="3" maxlength="160" value="${escapeHtml(cbtDraft.title)}" required></label>
       <label>Description<textarea class="form-control" name="description" maxlength="1000" rows="3">${escapeHtml(cbtDraft.description)}</textarea></label>
       <label>Duration in minutes<input class="form-control" name="duration" type="number" min="5" max="180" value="${escapeHtml(cbtDraft.duration)}" required></label>
+      <input type="hidden" name="generationMethod" value="${escapeHtml(cbtDraft.generationMethod || 'template')}">
+      <input type="hidden" name="questionType" value="${escapeHtml(cbtDraft.questionType || 'mcq')}">
       ${questions}
       <div data-form-message></div><button class="button" type="submit">Save as unpublished draft</button>
     </form>
@@ -1453,13 +1678,41 @@ async function cbtPage(session, attemptId = '') {
       .in('status', ['draft', 'published'])
       .order('created_at', { ascending: false });
     if (pdfError) throw pdfError;
+    
+      const generationMethods = getGenerationMethods();
+      const questionTypes = getQuestionTypes();
+    
     sourceForm = `<section class="card admin-section"><h2>Generate a CBT draft from a PDF</h2>
-      <p class="form-hint">The browser extracts selectable PDF text and creates editable question drafts without sending files to a paid or external AI service. Scanned images require OCR. A Super Admin must review and publish every test.</p>
+        <p class="form-hint">The browser extracts selectable PDF text and creates editable question drafts. LLM-based generation requires configured AI providers. Scanned images require OCR. A Super Admin must review and publish every test.</p>
       ${pdfResources?.length ? `<form class="form" data-form="generate-cbt-draft">
         <label>PDF source<select class="form-control" name="resourceId" required>${pdfResources.map((resource) => `<option value="${escapeHtml(resource.id)}">${escapeHtml(resource.title)} · ${escapeHtml(resource.status)}</option>`).join('')}</select></label>
         <label>Assessment title<input class="form-control" name="title" minlength="3" maxlength="160" required></label>
         <label>Description<textarea class="form-control" name="description" maxlength="1000" rows="3"></textarea></label>
         <label>Duration in minutes<input class="form-control" name="duration" type="number" min="5" max="180" value="30" required></label>
+        
+          <fieldset class="admin-section">
+            <legend>Generation Options</legend>
+            <div class="grid two">
+              <label>Generation Method<select class="form-control" name="generationMethod" required>
+                ${generationMethods.map(m => `<option value="${m.value}">${escapeHtml(m.label)}</option>`).join('')}
+              </select></label>
+              <label>Question Type<select class="form-control" name="questionType" required>
+                ${questionTypes.map(t => `<option value="${t.value}">${escapeHtml(t.label)}</option>`).join('')}
+              </select></label>
+            </div>
+            <div class="grid two">
+              <label>Max Questions<input class="form-control" name="maxQuestions" type="number" min="5" max="50" value="20"></label>
+              <label>
+                <input type="checkbox" name="useSemanticDistractors" checked>
+                Use semantic distractors (better quality)
+              </label>
+            </div>
+            <label>
+              <input type="checkbox" name="autoTag" checked>
+              Auto-tag questions with topic, difficulty, and learning objectives
+            </label>
+          </fieldset>
+        
         <div data-form-message></div><button class="button" type="submit">Extract PDF and generate draft</button>
       </form>` : '<p>Upload a PDF in the Resource Centre first.</p>'}
     </section>`;
@@ -2647,20 +2900,72 @@ async function revokeAdminPermission(delegationId) {
 
 async function handleSaveResource(form) {
   const session = await loadPortalSession();
-  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may add campus resources.');
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  const isClassRep = hasAnyRole(session, ['Class Representative']);
+  
+  if (!isAdmin && !isClassRep) throw new Error('Only Super Admins and Class Representatives may add campus resources.');
+  
   const values = new FormData(form);
   const title = String(values.get('title') || '').trim();
   const description = String(values.get('description') || '').trim();
   const driveUrl = normalizeGoogleDriveShareUrl(values.get('driveUrl'));
+  const pdfFile = values.get('pdfFile');
   const category = String(values.get('category') || '');
+  
   if (title.length < 2 || title.length > 160) throw new Error('Enter a title between 2 and 160 characters.');
-  if (!driveUrl || driveUrl.length > 2048) {
-    throw new Error('Enter a valid HTTPS Google Drive file or Google Docs, Sheets, Slides, or Forms share link.');
-  }
-  if (!['Lecture notes', 'Tutorial', 'Practical', 'Past questions', 'NACOS Archive'].includes(category)) {
+  
+  // Validate category based on role
+  const validCategories = isAdmin 
+    ? ['Lecture notes', 'Tutorial', 'Practical', 'Past questions', 'NACOS Archive']
+    : ['Lecture notes', 'Tutorial', 'Practical', 'Past questions'];
+  if (!validCategories.includes(category)) {
     throw new Error('Choose a valid resource category.');
   }
-
+  
+  // Must have either drive URL or PDF file
+  const hasDriveUrl = driveUrl && driveUrl.length > 0 && driveUrl.length <= 2048;
+  const hasPdfFile = pdfFile && pdfFile.size > 0;
+  
+  if (!hasDriveUrl && !hasPdfFile) {
+    throw new Error('Provide either a Google Drive link or upload a PDF file.');
+  }
+  
+  if (hasDriveUrl && hasPdfFile) {
+    throw new Error('Provide either a Google Drive link OR a PDF file, not both.');
+  }
+  
+  if (hasPdfFile) {
+    // Validate PDF file
+    if (pdfFile.type !== 'application/pdf' && !pdfFile.name.toLowerCase().endsWith('.pdf')) {
+      throw new Error('Only PDF files are allowed for upload.');
+    }
+    if (pdfFile.size > 50 * 1024 * 1024) { // 50MB limit
+      throw new Error('PDF file must be smaller than 50MB.');
+    }
+  }
+  
+  let storagePath = null;
+  let fileType = null;
+  
+  // Upload PDF to Supabase Storage if provided
+  if (hasPdfFile) {
+    const fileExt = 'pdf';
+    const fileName = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}.${fileExt}`;
+    const storagePathFull = `uploads/${session.user.id}/${fileName}`;
+    
+    const { error: uploadError } = await supabase.storage
+      .from('nacos-campus-resources')
+      .upload(storagePathFull, pdfFile, {
+        contentType: 'application/pdf',
+        upsert: false
+      });
+    
+    if (uploadError) throw uploadError;
+    
+    storagePath = storagePathFull;
+    fileType = 'pdf';
+  }
+  
   const { error: recordError } = await supabase.from('campus_resources').insert({
     title,
     description,
@@ -2669,21 +2974,40 @@ async function handleSaveResource(form) {
     academic_level: String(values.get('academicLevel') || '') || null,
     session: String(values.get('session') || '').trim() || null,
     category,
-    storage_path: null,
-    drive_url: driveUrl,
+    storage_path: storagePath,
+    drive_url: hasDriveUrl ? driveUrl : null,
     visibility: String(values.get('visibility') || 'restricted'),
     status: 'draft',
     uploaded_by: session.user.id,
+    file_type: fileType,
   });
   if (recordError) throw recordError;
   await render();
-  setActionMessage('Google Drive resource link saved as a draft. Publish it when it is ready for students.');
+  setActionMessage(`${hasPdfFile ? 'PDF resource uploaded' : 'Google Drive resource link saved'} as a draft. Publish it when it is ready for students.`);
 }
 
 async function updateResourceStatus(resourceId, nextStatus) {
   const session = await loadPortalSession();
-  if (!hasAnyRole(session, ['Super Admin'])) throw new Error('Only a Super Admin may change resource publication.');
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  const isClassRep = hasAnyRole(session, ['Class Representative']);
+  
   if (!['draft', 'published', 'archived'].includes(nextStatus)) throw new Error('Choose a valid resource status.');
+  
+  // Check permissions
+  let query = supabase.from('campus_resources').select('id, uploaded_by, status').eq('id', resourceId).maybeSingle();
+  const { data: resource, error: fetchError } = await query;
+  if (fetchError) throw fetchError;
+  if (!resource) throw new Error('The resource was not found.');
+  
+  // Super Admin can do anything, Class Rep can only publish their own drafts
+  if (!isAdmin) {
+    if (!isClassRep) throw new Error('Only Super Admins and Class Representatives may change resource publication.');
+    if (resource.uploaded_by !== session.user.id) throw new Error('You can only modify resources you uploaded.');
+    if (resource.status !== 'draft' || nextStatus !== 'published') {
+      throw new Error('Class Representatives can only publish their own draft resources.');
+    }
+  }
+  
   const { data, error } = await supabase.from('campus_resources')
     .update({ status: nextStatus })
     .eq('id', resourceId)
@@ -2693,6 +3017,437 @@ async function updateResourceStatus(resourceId, nextStatus) {
   if (!data) throw new Error('The resource was not found or could not be updated.');
   await render();
   setActionMessage(`Resource status changed to ${nextStatus}.`);
+}
+
+async function deleteResource(resourceId) {
+  const session = await loadPortalSession();
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  const isClassRep = hasAnyRole(session, ['Class Representative']);
+  
+  if (!isAdmin && !isClassRep) throw new Error('Only Super Admins and Class Representatives may delete resources.');
+  
+  // Check permissions
+  const { data: resource, error: fetchError } = await supabase.from('campus_resources')
+    .select('id, uploaded_by, storage_path, status')
+    .eq('id', resourceId)
+    .maybeSingle();
+  if (fetchError) throw fetchError;
+  if (!resource) throw new Error('The resource was not found.');
+  
+  // Super Admin can delete anything, Class Rep can only delete their own drafts
+  if (!isAdmin) {
+    if (resource.uploaded_by !== session.user.id) throw new Error('You can only delete resources you uploaded.');
+    if (resource.status !== 'draft') throw new Error('Class Representatives can only delete their own draft resources.');
+  }
+  
+  // Delete from storage if there's a file
+  if (resource.storage_path) {
+    const { error: storageError } = await supabase.storage
+      .from('nacos-campus-resources')
+      .remove([resource.storage_path]);
+    if (storageError) console.warn('Failed to delete storage file:', storageError);
+  }
+  
+  // Delete from database
+  const { error } = await supabase.from('campus_resources').delete().eq('id', resourceId);
+  if (error) throw error;
+  
+  await render();
+  setActionMessage('Resource deleted successfully.');
+}
+
+// PDF text extraction using PDF.js
+async function extractResourceText(resourceId) {
+  const session = await loadPortalSession();
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  const isClassRep = hasAnyRole(session, ['Class Representative']);
+  
+  const { data: resource, error: fetchError } = await supabase.from('campus_resources')
+    .select('id, storage_path, file_type, extracted_text')
+    .eq('id', resourceId)
+    .maybeSingle();
+  if (fetchError) throw fetchError;
+  if (!resource) throw new Error('Resource not found.');
+  
+  if (!resource.storage_path || resource.file_type !== 'pdf') {
+    throw new Error('Text extraction is only available for uploaded PDF files.');
+  }
+  
+  // Check if already extracted
+  if (resource.extracted_text) {
+    if (!window.confirm('Text has already been extracted. Re-extract?')) {
+      return;
+    }
+  }
+  
+  setActionMessage('Extracting text from PDF...', false);
+  
+  try {
+    // Get signed URL for the PDF
+    const { data: urlData, error: urlError } = await supabase.storage
+      .from('nacos-campus-resources')
+      .createSignedUrl(resource.storage_path, 300);
+    if (urlError) throw urlError;
+    
+    // Fetch PDF and extract text using PDF.js
+    const response = await fetch(urlData.signedUrl);
+    const arrayBuffer = await response.arrayBuffer();
+    
+    // Load PDF.js dynamically
+    const pdfjsLib = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.5.136/build/pdf.mjs');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.5.136/build/pdf.worker.mjs';
+    
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    let fullText = '';
+    
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const textContent = await page.getTextContent();
+      const pageText = textContent.items.map(item => item.str).join(' ');
+      fullText += `\n--- Page ${i} ---\n${pageText}`;
+    }
+    
+    // Update resource with extracted text
+    const { error: updateError } = await supabase.from('campus_resources')
+      .update({ 
+        extracted_text: fullText.trim(),
+        text_extracted_at: new Date().toISOString()
+      })
+      .eq('id', resourceId);
+    if (updateError) throw updateError;
+    
+    await render();
+    setActionMessage(`Text extracted successfully (${fullText.length} characters).`);
+  } catch (error) {
+    console.error('Text extraction failed:', error);
+    throw new Error(`Text extraction failed: ${error.message}`);
+  }
+}
+
+async function showVersionHistory(resourceId) {
+  const { data: versions, error } = await supabase.rpc('get_resource_versions', { p_resource_id: resourceId });
+  if (error) throw error;
+  
+  const modal = document.getElementById('version-history-modal');
+  const tbody = document.getElementById('version-history-body');
+  const titleEl = document.getElementById('version-history-title');
+  
+  if (!versions || versions.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6">No versions found</td></tr>';
+  } else {
+    titleEl.textContent = `Version History: ${escapeHtml(versions[0].title)}`;
+    tbody.innerHTML = versions.map(v => `
+      <tr>
+        <td>v${v.version}</td>
+        <td><span class="badge status-${v.status}">${escapeHtml(v.status)}</span></td>
+        <td>${new Date(v.created_at).toLocaleString()}</td>
+        <td>${escapeHtml(v.original_filename || (v.storage_path ? 'Uploaded file' : 'Google Drive link'))}</td>
+        <td>${v.file_size ? formatFileSize(v.file_size) : 'N/A'}</td>
+        <td>
+          ${v.id !== versions[0].id ? `<button class="button secondary compact-button restore-version-btn" data-version-id="${v.id}" data-current-id="${versions[0].id}">Restore</button>` : ''}
+          ${v.extracted_text ? `<button class="button secondary compact-button view-version-text-btn" data-version-id="${v.id}">View Text</button>` : ''}
+        </td>
+      </tr>
+    `).join('');
+  }
+  
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+async function showTextPreview(resourceId, title) {
+  const { data: resource, error } = await supabase.from('campus_resources')
+    .select('extracted_text, text_extracted_at')
+    .eq('id', resourceId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!resource || !resource.extracted_text) {
+    throw new Error('No extracted text available for this resource.');
+  }
+  
+  const modal = document.getElementById('text-preview-modal');
+  const titleEl = document.getElementById('text-preview-title');
+  const contentEl = document.getElementById('extracted-text-content');
+  const statsEl = document.getElementById('text-stats');
+  
+  titleEl.textContent = `Extracted Text: ${escapeHtml(title)}`;
+  contentEl.textContent = resource.extracted_text;
+  statsEl.textContent = `${resource.extracted_text.length} characters · Extracted ${new Date(resource.text_extracted_at).toLocaleString()}`;
+  
+  // Store resource ID for CBT generation
+  contentEl.dataset.resourceId = resourceId;
+  
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function showPdfPreview(url, title) {
+  const modal = document.getElementById('pdf-preview-modal');
+  const frame = document.getElementById('pdf-preview-frame');
+  const titleEl = document.getElementById('pdf-preview-title');
+  
+  titleEl.textContent = `PDF Preview: ${escapeHtml(title)}`;
+  frame.src = url;
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function showNewVersionModal(resourceId, title) {
+  const modal = document.getElementById('new-version-modal');
+  const resourceIdInput = document.getElementById('new-version-resource-id');
+  const titleEl = document.getElementById('new-version-resource-title');
+  
+  resourceIdInput.value = resourceId;
+  titleEl.textContent = title;
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+async function handleNewVersionUpload(form) {
+  const session = await loadPortalSession();
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  
+  if (!isAdmin) throw new Error('Only Super Admins can create new versions.');
+  
+  const formData = new FormData(form);
+  const resourceId = formData.get('resourceId');
+  const pdfFile = formData.get('pdfFile');
+  const changeDescription = formData.get('changeDescription') || '';
+  
+  if (!pdfFile || pdfFile.size === 0) throw new Error('Please select a PDF file.');
+  if (pdfFile.type !== 'application/pdf' && !pdfFile.name.toLowerCase().endsWith('.pdf')) {
+    throw new Error('Only PDF files are allowed.');
+  }
+  if (pdfFile.size > 50 * 1024 * 1024) throw new Error('PDF file must be smaller than 50MB.');
+  
+  // Upload new file to storage
+  const fileName = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}.pdf`;
+  const storagePath = `uploads/${session.user.id}/${fileName}`;
+  
+  const { error: uploadError } = await supabase.storage
+    .from('nacos-campus-resources')
+    .upload(storagePath, pdfFile, { contentType: 'application/pdf', upsert: false });
+  if (uploadError) throw uploadError;
+  
+  // Extract text from new PDF
+  let extractedText = null;
+  try {
+    const { data: urlData } = await supabase.storage
+      .from('nacos-campus-resources')
+      .createSignedUrl(storagePath, 300);
+    const response = await fetch(urlData.signedUrl);
+    const arrayBuffer = await response.arrayBuffer();
+    
+    const pdfjsLib = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.5.136/build/pdf.mjs');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.5.136/build/pdf.worker.mjs';
+    
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    let fullText = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const textContent = await page.getTextContent();
+      fullText += `\n--- Page ${i} ---\n${textContent.items.map(item => item.str).join(' ')}`;
+    }
+    extractedText = fullText.trim();
+  } catch (e) {
+    console.warn('Failed to extract text from new version:', e);
+  }
+  
+  // Create new version using RPC
+  const { data: newVersion, error: versionError } = await supabase.rpc('create_resource_version', {
+    p_original_id: resourceId,
+    p_new_storage_path: storagePath,
+    p_new_file_type: 'pdf',
+    p_new_file_size: pdfFile.size,
+    p_new_original_filename: pdfFile.name,
+    p_extracted_text: extractedText
+  });
+  if (versionError) throw versionError;
+  
+  // Close modal and refresh
+  document.getElementById('new-version-modal').classList.add('hidden');
+  document.body.style.overflow = '';
+  form.reset();
+  
+  await render();
+  setActionMessage(`New version (v${newVersion.version}) created successfully.`);
+}
+
+async function generateCbtFromExtractedText(resourceId) {
+  // Navigate to CBT generation with this resource pre-selected
+  navigate('cbt', { resourceId });
+}
+
+function formatFileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Bulk operations
+function handleResourceCheckbox(checkbox) {
+  const bulkBar = document.getElementById('bulk-actions-bar');
+  const selectedCountEl = document.getElementById('bulk-selected-count');
+  const bulkPublish = document.getElementById('bulk-publish');
+  const bulkArchive = document.getElementById('bulk-archive');
+  const bulkDelete = document.getElementById('bulk-delete');
+  
+  // Get all checkboxes
+  const checkboxes = document.querySelectorAll('[data-action="resource-checkbox"]');
+  const selected = Array.from(checkboxes).filter(cb => cb.checked).map(cb => cb.dataset.resourceId);
+  
+  if (selected.length > 0) {
+    bulkBar.classList.remove('hidden');
+    selectedCountEl.textContent = `${selected.length} selected`;
+    bulkPublish.disabled = false;
+    bulkArchive.disabled = false;
+    bulkDelete.disabled = false;
+  } else {
+    bulkBar.classList.add('hidden');
+    bulkPublish.disabled = true;
+    bulkArchive.disabled = true;
+    bulkDelete.disabled = true;
+  }
+}
+
+function clearBulkSelection() {
+  const checkboxes = document.querySelectorAll('[data-action="resource-checkbox"]');
+  checkboxes.forEach(cb => cb.checked = false);
+  document.getElementById('bulk-actions-bar').classList.add('hidden');
+  const selectedCountEl = document.getElementById('bulk-selected-count');
+  if (selectedCountEl) selectedCountEl.textContent = '0';
+}
+
+async function bulkUpdateResources(newStatus) {
+  const session = await loadPortalSession();
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  
+  if (!isAdmin) throw new Error('Only Super Admins can perform bulk operations.');
+  
+  const checkboxes = document.querySelectorAll('[data-action="resource-checkbox"]:checked');
+  const resourceIds = Array.from(checkboxes).map(cb => cb.dataset.resourceId);
+  
+  if (resourceIds.length === 0) throw new Error('No resources selected.');
+  
+  if (!window.confirm(`Change status of ${resourceIds.length} resource(s) to ${newStatus}?`)) {
+    return;
+  }
+  
+  const { error } = await supabase.from('campus_resources')
+    .update({ status: newStatus })
+    .in('id', resourceIds);
+  if (error) throw error;
+  
+  clearBulkSelection();
+  await render();
+  setActionMessage(`${resourceIds.length} resource(s) updated to ${newStatus}.`);
+}
+
+async function bulkDeleteResources() {
+  const session = await loadPortalSession();
+  const isAdmin = hasAnyRole(session, ['Super Admin']);
+  
+  if (!isAdmin) throw new Error('Only Super Admins can perform bulk operations.');
+  
+  const checkboxes = document.querySelectorAll('[data-action="resource-checkbox"]:checked');
+  const resourceIds = Array.from(checkboxes).map(cb => cb.dataset.resourceId);
+  
+  if (resourceIds.length === 0) throw new Error('No resources selected.');
+  
+  if (!window.confirm(`Permanently delete ${resourceIds.length} resource(s)? This cannot be undone.`)) {
+    return;
+  }
+  
+  // Get storage paths first
+  const { data: resources, error: fetchError } = await supabase.from('campus_resources')
+    .select('id, storage_path')
+    .in('id', resourceIds);
+  if (fetchError) throw fetchError;
+  
+  // Delete from storage
+  const storagePaths = resources.filter(r => r.storage_path).map(r => r.storage_path);
+  if (storagePaths.length > 0) {
+    const { error: storageError } = await supabase.storage
+      .from('nacos-campus-resources')
+      .remove(storagePaths);
+    if (storageError) console.warn('Some storage files could not be deleted:', storageError);
+  }
+  
+  // Delete from database
+  const { error } = await supabase.from('campus_resources').delete().in('id', resourceIds);
+  if (error) throw error;
+  
+  clearBulkSelection();
+  await render();
+  setActionMessage(`${resourceIds.length} resource(s) deleted.`);
+}
+
+async function restoreResourceVersion(versionId, currentId) {
+  if (!window.confirm('Restore this version as the current version? This will create a new version.')) {
+    return;
+  }
+  
+  // Get the version data
+  const { data: version, error: fetchError } = await supabase.from('campus_resources')
+    .select('*')
+    .eq('id', versionId)
+    .maybeSingle();
+  if (fetchError) throw fetchError;
+  if (!version) throw new Error('Version not found.');
+  
+  // Create new version with the old version's data
+  const { data: newVersion, error: versionError } = await supabase.rpc('create_resource_version', {
+    p_original_id: currentId,
+    p_new_storage_path: version.storage_path,
+    p_new_file_type: version.file_type,
+    p_new_file_size: version.file_size,
+    p_new_original_filename: version.original_filename,
+    p_extracted_text: version.extracted_text
+  });
+  if (versionError) throw versionError;
+  
+  await render();
+  setActionMessage(`Version restored as v${newVersion.version}.`);
+}
+
+async function showVersionText(versionId) {
+  const { data: version, error } = await supabase.from('campus_resources')
+    .select('extracted_text, text_extracted_at, title')
+    .eq('id', versionId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!version || !version.extracted_text) {
+    throw new Error('No extracted text available for this version.');
+  }
+  
+  const modal = document.getElementById('text-preview-modal');
+  const titleEl = document.getElementById('text-preview-title');
+  const contentEl = document.getElementById('extracted-text-content');
+  const statsEl = document.getElementById('text-stats');
+  
+  titleEl.textContent = `Extracted Text (Version): ${escapeHtml(version.title)}`;
+  contentEl.textContent = version.extracted_text;
+  statsEl.textContent = `${version.extracted_text.length} characters · Extracted ${new Date(version.text_extracted_at).toLocaleString()}`;
+  contentEl.dataset.resourceId = versionId;
+  
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function copyExtractedText() {
+  const contentEl = document.getElementById('extracted-text-content');
+  if (!contentEl) return;
+  
+  navigator.clipboard.writeText(contentEl.textContent).then(() => {
+    setActionMessage('Text copied to clipboard.');
+  }).catch(() => {
+    setActionMessage('Failed to copy text.', true);
+  });
+}
+
+function closeAllModals() {
+  document.querySelectorAll('.modal-overlay').forEach(modal => modal.classList.add('hidden'));
+  document.body.style.overflow = '';
 }
 
 async function broadcastNotification(form) {
@@ -2934,6 +3689,12 @@ async function generateCbtDraft(form) {
   const title = String(values.get('title') || '').trim();
   const description = String(values.get('description') || '').trim();
   const duration = Number(values.get('duration'));
+  const generationMethod = String(values.get('generationMethod') || 'template');
+  const questionType = String(values.get('questionType') || 'mcq');
+  const maxQuestions = Number(values.get('maxQuestions') || 20);
+  const useSemanticDistractors = values.get('useSemanticDistractors') === 'on';
+  const autoTag = values.get('autoTag') === 'on';
+  
   if (title.length < 3 || title.length > 160) throw new Error('Enter an assessment title between 3 and 160 characters.');
   if (!Number.isInteger(duration) || duration < 5 || duration > 180) throw new Error('Assessment duration must be from 5 to 180 minutes.');
 
@@ -2951,11 +3712,42 @@ async function generateCbtDraft(form) {
   if (!response.ok) throw new Error(`Could not download the source PDF (${response.status}).`);
   const file = new File([await response.blob()], 'source.pdf', { type: 'application/pdf' });
   const text = await extractPdfText(file);
-  const questions = createQuestionDrafts(text);
+  
+  // Get LLM config if using LLM-based generation
+  let llmConfig = null;
+  if (generationMethod === 'llm' || generationMethod === 'hybrid') {
+    const { data: provider } = await supabase.from('cbt_llm_providers')
+      .select('*')
+      .eq('is_active', true)
+      .order('priority', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (provider) {
+      llmConfig = {
+        provider: provider.provider_type,
+        apiKey: provider.api_key,
+        model: provider.model,
+        endpoint: provider.endpoint,
+        headers: provider.headers,
+        requestFormat: provider.request_format,
+        responseFormat: provider.response_format,
+      };
+    }
+  }
+  
+  const questions = await createEnhancedQuestionDrafts(text, {
+    method: generationMethod,
+    llmConfig,
+    questionType,
+    maxQuestions,
+    useSemanticDistractors,
+    autoTag,
+  });
+  
   if (questions.length < 5) {
     throw new Error('Fewer than five usable questions could be drafted. Try a longer PDF with selectable text and clear sentences.');
   }
-  cbtDraft = { resourceId, title, description, duration, questions };
+  cbtDraft = { resourceId, title, description, duration, questions, generationMethod, questionType };
   await render();
 }
 
@@ -2966,6 +3758,8 @@ async function saveCbtAssessmentDraft(form) {
   const title = String(values.get('title') || '').trim();
   const description = String(values.get('description') || '').trim();
   const duration = Number(values.get('duration'));
+  const generationMethod = String(values.get('generationMethod') || 'template');
+  const questionType = String(values.get('questionType') || 'mcq');
   if (title.length < 3 || title.length > 160) throw new Error('Enter an assessment title between 3 and 160 characters.');
   if (!Number.isInteger(duration) || duration < 5 || duration > 180) throw new Error('Assessment duration must be from 5 to 180 minutes.');
 
@@ -2973,11 +3767,35 @@ async function saveCbtAssessmentDraft(form) {
     const prompt = String(values.get(`prompt-${questionIndex}`) || '').trim();
     const options = [0, 1, 2, 3].map((optionIndex) => String(values.get(`option-${questionIndex}-${optionIndex}`) || '').trim());
     const correctOption = Number(values.get(`correct-${questionIndex}`));
+    const topic = String(values.get(`topic-${questionIndex}`) || '').trim();
+    const topicCategory = String(values.get(`topicCategory-${questionIndex}`) || '').trim();
+    const difficulty = String(values.get(`difficulty-${questionIndex}`) || '').trim();
+    const bloomLevel = String(values.get(`bloomLevel-${questionIndex}`) || '').trim();
+    const learningObjective = String(values.get(`learningObjective-${questionIndex}`) || '').trim();
+    const generationMethodQ = String(values.get(`generationMethod-${questionIndex}`) || generationMethod);
+    const generationModel = String(values.get(`generationModel-${questionIndex}`) || 'template');
+    const qualityScore = Number(values.get(`qualityScore-${questionIndex}`) || 0);
+    const sourceExcerpt = cbtDraft.questions[questionIndex]?.sourceExcerpt || '';
+    
     if (prompt.length < 10 || prompt.length > 1000) throw new Error(`Question ${questionIndex + 1} needs text between 10 and 1000 characters.`);
     if (options.some((option) => !option || option.length > 240)) throw new Error(`Question ${questionIndex + 1} needs four options of 1–240 characters.`);
     if (new Set(options.map((option) => option.toLowerCase())).size !== 4) throw new Error(`Question ${questionIndex + 1} must have four different options.`);
     if (!Number.isInteger(correctOption) || correctOption < 0 || correctOption > 3) throw new Error(`Choose the correct option for question ${questionIndex + 1}.`);
-    return { prompt, options, correctOption };
+    
+    return { 
+      prompt, 
+      options, 
+      correctOption,
+      topic: topic || null,
+      topic_category: topicCategory || null,
+      difficulty: difficulty || null,
+      bloom_level: bloomLevel || null,
+      learning_objective: learningObjective || null,
+      generation_method: generationMethodQ,
+      generation_model: generationModel,
+      quality_score: qualityScore,
+      source_excerpt: sourceExcerpt,
+    };
   });
   if (questions.length < 5 || questions.length > 40) throw new Error('A CBT draft needs between 5 and 40 questions.');
 
@@ -3356,6 +4174,26 @@ app.addEventListener('click', async (event) => {
     } else if (action === 'resource-status') {
       const target = event.target.closest('[data-resource-id]');
       await updateResourceStatus(target.dataset.resourceId, target.dataset.nextStatus);
+    } else if (action === 'resource-delete') {
+      const target = event.target.closest('[data-resource-id]');
+      if (window.confirm('Delete this resource? This action cannot be undone.')) {
+        await deleteResource(target.dataset.resourceId);
+      }
+    } else if (action === 'resource-versions') {
+      const target = event.target.closest('[data-resource-id]');
+      await showVersionHistory(target.dataset.resourceId);
+    } else if (action === 'resource-extract-text') {
+      const target = event.target.closest('[data-resource-id]');
+      await extractResourceText(target.dataset.resourceId);
+    } else if (action === 'preview-btn') {
+      const target = event.target.closest('[data-preview-url]');
+      showPdfPreview(target.dataset.previewUrl, target.dataset.title);
+    } else if (action === 'text-preview-btn') {
+      const target = event.target.closest('[data-resource-id]');
+      await showTextPreview(target.dataset.resourceId, target.dataset.title);
+    } else if (action === 'new-version-btn') {
+      const target = event.target.closest('[data-resource-id]');
+      showNewVersionModal(target.dataset.resourceId, target.dataset.title);
     } else if (action === 'mark-notification-read') {
       const notificationId = event.target.closest('[data-notification-id]')?.dataset.notificationId;
       if (notificationId) await markNotificationRead(notificationId);
@@ -3427,6 +4265,31 @@ app.addEventListener('click', async (event) => {
     } else if (action === 'filter') {
       activeCourseCategory = event.target.closest('[data-filter]').dataset.filter;
       filterCourses();
+    } else if (action === 'bulk-publish') {
+      await bulkUpdateResources('published');
+    } else if (action === 'bulk-archive') {
+      await bulkUpdateResources('archived');
+    } else if (action === 'bulk-delete') {
+      await bulkDeleteResources();
+    } else if (action === 'bulk-clear-selection') {
+      clearBulkSelection();
+    } else if (action === 'resource-checkbox') {
+      handleResourceCheckbox(event.target);
+    } else if (action === 'restore-version') {
+      const target = event.target.closest('[data-version-id]');
+      await restoreResourceVersion(target.dataset.versionId, target.dataset.currentId);
+    } else if (action === 'view-version-text') {
+      const target = event.target.closest('[data-version-id]');
+      await showVersionText(target.dataset.versionId);
+    } else if (action === 'copy-extracted-text') {
+      copyExtractedText();
+    } else if (action === 'generate-cbt-from-text') {
+      const contentEl = document.getElementById('extracted-text-content');
+      if (contentEl?.dataset.resourceId) {
+        await generateCbtFromExtractedText(contentEl.dataset.resourceId);
+      }
+    } else if (action === 'close-modal') {
+      closeAllModals();
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'The request could not be completed.';
