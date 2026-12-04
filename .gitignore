@@ -19,3 +19,12 @@ supabase/.temp
 
 # Contains the first administrator's personal identity details; keep local
 /supabase/bootstrap_super_admin.sql
+
+
+
+# Local AI agent instructions (ECC)
+.github/copilot-instructions.md
+.github/skills/
+.github/agents/
+.github/instructions/
+**/ecc-install-state.json
