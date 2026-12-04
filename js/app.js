@@ -630,13 +630,27 @@ async function loadPortalMenuVisibility() {
   portalMenuVisibility = new Map((data ?? []).map((item) => [item.feature_slug, item.is_visible]));
 }
 
+const ADMIN_FEATURE_SLUGS = new Set([
+  'student-provisioning',
+  'student-promotions',
+  'user-management',
+  'executive-positions',
+  'class-representatives',
+  'content-management',
+  'roles-permissions',
+  'audit-logs',
+  'portal-menu-settings',
+  'academy-admin',
+  'academy-course-builder',
+  'academy-invitations',
+]);
+
 function portalNav(session, activePage) {
   const features = PORTAL_FEATURES.filter((feature) =>
     hasFeatureAccess(feature, session)
     && isPortalMenuVisible(feature, session)
     && feature.slug !== 'academy',
   );
-  const groups = [...new Set(features.map((feature) => feature.group))];
   const route = currentRoute();
   const featureLink = (feature) => {
     const page = feature.slug === 'academy' ? 'academy' : 'feature';
@@ -647,20 +661,33 @@ function portalNav(session, activePage) {
     const status = feature.status === 'planned' ? '<span class="nav-status">In development</span>' : '';
     return `<a class="portal-nav-link" data-route href="${href}" ${current ? 'aria-current="page"' : ''}>${escapeHtml(feature.title)}${status}</a>`;
   };
+
+  const adminFeatures = features.filter((feature) => ADMIN_FEATURE_SLUGS.has(feature.slug));
+  const campusFeatures = features.filter((feature) => !ADMIN_FEATURE_SLUGS.has(feature.slug));
+
+  const campusGroups = [...new Set(campusFeatures.map((feature) => feature.group))];
+  const adminGroups = [...new Set(adminFeatures.map((feature) => feature.group))];
+
+  const renderGroup = (group, groupFeatures) => {
+    const isCurrentGroup = groupFeatures.some((feature) => featureLink(feature).includes('aria-current="page"'));
+    return `<details class="nav-group" ${isCurrentGroup ? 'open' : ''}>
+      <summary><span>${escapeHtml(group)}</span><span class="nav-status">${groupFeatures.length}</span></summary>
+      ${groupFeatures.map((feature) => featureLink(feature)).join('')}
+    </details>`;
+  };
+
   return `<button class="sidebar-scrim" type="button" data-action="close-sidebar" aria-label="Close navigation"></button>
     <aside class="card portal-sidebar" id="portal-sidebar">
       <div class="sidebar-heading"><strong>Campus menu</strong>${button('close-sidebar', 'Close', 'button secondary sidebar-close')}</div>
       <nav aria-label="Portal navigation">
         <a class="portal-nav-link" data-route href="${pageUrl('portal')}" ${route.page === 'portal' ? 'aria-current="page"' : ''}>Overview</a>
         <a class="portal-nav-link" data-route href="${pageUrl('profile')}" ${route.page === 'profile' ? 'aria-current="page"' : ''}>My profile</a>
-        ${groups.map((group) => {
-          const groupFeatures = features.filter((feature) => feature.group === group);
-          const isCurrentGroup = groupFeatures.some((feature) => featureLink(feature).includes('aria-current="page"'));
-          return `<details class="nav-group" ${isCurrentGroup ? 'open' : ''}>
-            <summary><span>${escapeHtml(group)}</span><span class="nav-status">${groupFeatures.length}</span></summary>
-            ${groupFeatures.map(featureLink).join('')}
-          </details>`;
-        }).join('')}
+        ${campusGroups.map((group) => renderGroup(group, campusFeatures.filter((feature) => feature.group === group))).join('')}
+        ${adminGroups.length ? `
+          <hr style="border:0;border-top:1px solid var(--border);margin:12px 0;">
+          <div class="sidebar-heading"><strong>Administration</strong></div>
+          ${adminGroups.map((group) => renderGroup(group, adminFeatures.filter((feature) => feature.group === group))).join('')}
+        ` : ''}
       </nav>
     </aside>`;
 }
@@ -2076,16 +2103,6 @@ function academicForecastPage(session) {
   `);
 }
 
-async function membershipCardPage(session) {
-  return portalLayout(session, 'feature', `<section class="card">
-    <p class="eyebrow">Student services</p><h1 class="page-title">Membership Card</h1>
-    <div class="notice"><strong>Provisional portal profile only.</strong> The admission number has been checked for format, not verified against official UDUS records. This is not an official NACOS or university identity card.</div>
-    <h2>${escapeHtml(session.profile.full_name)}</h2>
-    <p>${escapeHtml(session.profile.admission_number || 'No admission number')}</p>
-    <p>${escapeHtml(session.profile.department || 'Department not set')} · Entry year ${escapeHtml(session.profile.entry_year || 'Not set')}</p>
-  </section>`);
-}
-
 async function leaderboardPage(session) {
   const { data: leaderboard, error } = await supabase.rpc('get_opt_in_leaderboard', { requested_limit: 20 });
   if (error) throw error;
@@ -2284,7 +2301,7 @@ async function portalFeaturePage(session, slug) {
     return portalLayout(session, 'feature', `<div class="card"><h1>Menu hidden</h1><p>${escapeHtml(feature.title)} is currently hidden by NACOS administration.</p></div>`);
   }
   if (!hasFeatureAccess(feature, session)) return portalLayout(session, 'feature', `<div class="card"><h1>Access is restricted</h1><p>Your assigned role does not include ${escapeHtml(feature.title)}.</p></div>`);
-  const studentOnlyServices = ['timetable', 'membership'];
+  const studentOnlyServices = ['timetable'];
   const admissionRequiredServices = ['forum', 'leaderboard', 'lost-found', 'complaints', 'marketplace'];
   if (studentOnlyServices.includes(slug)
       && (!session.roles.includes('Student') || !session.profile.admission_number)) {
@@ -2315,7 +2332,6 @@ async function portalFeaturePage(session, slug) {
   if (slug === 'leaderboard') return leaderboardPage(session);
   if (slug === 'timetable') return studentTimetablePage(session);
   if (slug === 'academic-forecast') return academicForecastPage(session);
-  if (slug === 'membership') return membershipCardPage(session);
   if (['lost-found', 'complaints', 'marketplace', 'calendar', 'competitions', 'careers'].includes(slug)) {
     return studentServiceItemsPage(session, slug);
   }

@@ -30,7 +30,6 @@ export const PORTAL_FEATURES = [
     { slug: 'careers', title: 'Careers & Opportunities', group: 'Community', description: 'Browse internships, scholarships and entry-level opportunities published by NACOS administrators.', roles: everyone, status: 'available' },
     { slug: 'timetable', title: 'Smart Timetable', group: 'Student Services', description: 'Organize personal course schedules and identify time or venue conflicts.', roles: everyone, status: 'available' },
     { slug: 'academic-forecast', title: 'Academic Forecast', group: 'Student Services', description: 'Estimate GPA from learner-entered values without changing official academic records.', roles: students, status: 'available' },
-    { slug: 'membership', title: 'Membership Card', group: 'Student Services', description: 'View a provisional portal profile; it is not an official NACOS or university ID.', roles: students, status: 'available' },
     { slug: 'lost-found', title: 'Lost & Found', group: 'Student Services', description: 'Report or claim items through an administrator-reviewed, privacy-aware process.', roles: everyone, status: 'available' },
     { slug: 'complaints', title: 'Complaints & Support', group: 'Student Services', description: 'Submit a private concern and track its review status.', roles: everyone, status: 'available' },
     { slug: 'marketplace', title: 'Student Marketplace', group: 'Student Services', description: 'Browse administrator-reviewed student listings. No payment processing is available.', roles: everyone, status: 'available' },

@@ -785,37 +785,6 @@ pre { overflow-x: auto; margin: 10px 0 0; padding: 16px; border-radius: 10px; ba
   transform-style: preserve-3d;
   transition: transform 150ms ease-out, box-shadow 150ms ease-out;
   will-change: transform;
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-four-d-card="true"] {
-    transform: none !important;
-    will-change: auto !important;
-    transition: none !important;
-  }
-}
-
-@media (max-width: 768px) {
-  .announcement-banner .container {
-    font-size: 13px;
-    padding: 0 14px;
-  }
-  .highlights-grid, .stats-grid, .courses-grid, .testimonials-grid, .executives-grid {
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)) !important;
-  }
-  .stat-card .stat-value { font-size: 24px; }
-  .testimonial-card { min-height: 280px; }
-}
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
-
-.hidden { display: none !important; }
-
-.academy-btn { margin-left: 10px; }
-
-/* 4D effects on all cards */
-[data-four-d-card="true"] {
-  transform-style: preserve-3d;
-  transition: transform 150ms ease-out, box-shadow 150ms ease-out;
-  will-change: transform;
   cursor: pointer;
 }
 [data-four-d-card="true"]:hover {
@@ -829,4 +798,7 @@ pre { overflow-x: auto; margin: 10px 0 0; padding: 16px; border-radius: 10px; ba
     transition: none !important;
   }
 }
-}
+
+.hidden { display: none !important; }
+
+.academy-btn { margin-left: 10px; }
