@@ -2,7 +2,7 @@
 
 The NACOS UDUS student portal and technology Academy use plain HTML, CSS and JavaScript with Supabase Auth, Postgres, Storage and Edge Functions. The site does not connect to UDUS student-information systems; admission identities and official records require authorized verification.
 
-## Run locally
+## Run locally 
 
 Requirements: Node.js 20 or later. Install the locked dependencies once:
 
