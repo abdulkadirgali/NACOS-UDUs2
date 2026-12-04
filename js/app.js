@@ -4563,10 +4563,12 @@ async function revokeAcademyAccess(userId) {
     throw new Error('Your role cannot manage Academy access.');
   }
   if (!window.confirm('Remove this user from the NACOS Academy? They will lose access to all courses.')) return;
-  const { error } = await supabase.from('academy_enrollments').delete()
+  const { error: deleteError } = await supabase.from('academy_enrollments').delete()
     .eq('user_id', userId)
     .eq('track_slug', 'academy-access');
-  if (error) throw error;
+  if (deleteError) throw deleteError;
+  const { error: profileError } = await supabase.from('profiles').update({ academy_approved: false }).eq('id', userId);
+  if (profileError) throw profileError;
   await render();
 }
 
