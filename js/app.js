@@ -105,18 +105,12 @@ function publicFooter() {
 }
 
 async function homePage() {
-  const cards = [
-    ['N', 'NACOS Academy', 'Structured computing courses with practice modules and checkpoints.'],
-    ['S', 'Student services', 'Verified student accounts and cohort-restricted class group links.'],
-    ['C', 'NACOS leadership', 'View executive offices and verified office holders.'],
-    ['P', 'Privacy by design', 'Private student information should only be available to authorized users.'],
-  ];
   let homepage = null;
   let homepageError = '';
   await initializeBackend();
   if (supabase) {
     const { data, error } = await supabase.from('portal_content')
-      .select('title, subtitle, body, publish_at')
+      .select('title, subtitle, body, publish_at, hero_eyebrow, hero_highlight, hero_animation, hero_background_style, hero_background_image, primary_cta_label, primary_cta_page, secondary_cta_label, secondary_cta_page, announcement_notice, visible_sections, featured_tiles, stats_section_enabled, stats, testimonials_section_enabled, testimonials, executive_showcase_enabled, executive_showcase_limit, executive_showcase_layout, featured_courses_section_enabled, featured_courses_limit, four_d_enabled, four_d_intensity')
       .eq('content_type', 'page')
       .eq('slug', 'home')
       .eq('status', 'published')
@@ -124,39 +118,292 @@ async function homePage() {
     if (error) homepageError = error.message;
     else if (!data?.publish_at || Date.parse(data.publish_at) <= Date.now()) homepage = data;
   }
-  const heroTitle = homepage?.title || 'NACOS UDUS Digital Campus';
-  const heroSubtitle = homepage?.subtitle || 'A mobile-friendly home for computing courses, student resources and association services at Usmanu Danfodiyo University, Sokoto.';
-  const heroBody = homepage?.body || 'Explore NACOS UDUS technology learning, student resources and association services.';
+
+  const hp = homepage || {};
+  const visibleSections = hp.visible_sections || ['highlights', 'departments'];
+  const featuredTiles = hp.featured_tiles || [
+    { icon: 'N', title: 'NACOS Academy', description: 'Structured computing courses with practice modules and checkpoints.' },
+    { icon: 'S', title: 'Student services', description: 'Verified student accounts and cohort-restricted class group links.' },
+    { icon: 'C', title: 'NACOS leadership', description: 'View executive offices and verified office holders.' },
+    { icon: 'P', title: 'Privacy by design', description: 'Private student information is available only to authorized users.' }
+  ];
+  const stats = hp.stats || [
+    { icon: '👥', label: 'Active Students', value: '2,500+' },
+    { icon: '📚', label: 'Courses Available', value: '15+' },
+    { icon: '🎓', label: 'Executive Leaders', value: '12' },
+    { icon: '🏛️', label: 'Departments', value: '3' }
+  ];
+  const testimonials = hp.testimonials || [
+    { quote: 'The NACOS Digital Campus transformed my learning experience. The structured courses and hands-on labs gave me practical skills I use daily.', author: 'Amina Yusuf', role: 'Software Engineering Student', department: 'Software Engineering', avatar: '' },
+    { quote: 'Being part of the NACOS community opened doors to leadership opportunities and industry connections I never imagined.', author: 'Ibrahim Bello', role: 'Cybersecurity Student', department: 'Cybersecurity', avatar: '' },
+    { quote: 'The Academy courses are perfectly structured for progressive learning. From beginner to advanced, every module builds on the last.', author: 'Fatima Aliyu', role: 'Computer Science Student', department: 'Computer Science', avatar: '' }
+  ];
+
+  const heroTitle = hp.title || 'NACOS UDUS Digital Campus';
+  const heroSubtitle = hp.subtitle || 'A mobile-friendly home for computing courses, student resources and association services at Usmanu Danfodiyo University, Sokoto.';
+  const heroBody = hp.body || 'Explore NACOS UDUS technology learning, student resources and association services.';
+  const heroEyebrow = hp.hero_eyebrow || 'NACOS UDUS Digital Campus';
+  const heroHighlight = hp.hero_highlight || 'Digital Campus';
+  const heroAnimation = hp.hero_animation || 'float';
+  const heroBackgroundStyle = hp.hero_background_style || 'gradient';
+  const heroBackgroundImage = hp.hero_background_image || '';
+  const primaryCtaLabel = hp.primary_cta_label || 'Student sign in';
+  const primaryCtaPage = hp.primary_cta_page || 'login';
+  const secondaryCtaLabel = hp.secondary_cta_label || 'Explore the Academy';
+  const secondaryCtaPage = hp.secondary_cta_page || 'login';
+  const announcementNotice = hp.announcement_notice || '';
+  const fourDEnabled = hp.four_d_enabled !== false;
+  const fourDIntensity = hp.four_d_intensity || 5;
+
+  // Build hero background styles
+  let heroBackgroundStyles = '';
+  let heroBgClass = 'hero';
+  if (heroBackgroundStyle === 'image' && heroBackgroundImage) {
+    heroBackgroundStyles = `background-image: url("${escapeHtml(heroBackgroundImage)}"); background-size: cover; background-position: center;`;
+  } else if (heroBackgroundStyle === 'video' && heroBackgroundImage) {
+    heroBackgroundStyles = `background: #10243c;`;
+  } else if (heroBackgroundStyle === 'particles') {
+    heroBgClass += ' hero-particles';
+  } else {
+    heroBgClass += ' hero-gradient';
+  }
+
+  // Build sections based on visibility
+  const sectionsHtml = [];
+
+  // Announcement Banner
+  if (visibleSections.includes('announcement') && announcementNotice) {
+    sectionsHtml.push(`
+      <section class="announcement-banner" role="region" aria-label="Announcement">
+        <div class="container">${announcementNotice}</div>
+      </section>
+    `);
+  }
+
+  // Hero Section
+  const heroContent = `
+    <section class="${heroBgClass}" style="${heroBackgroundStyles}" data-four-d="${fourDEnabled}" data-intensity="${fourDIntensity}" data-animation="${heroAnimation}">
+      ${heroBackgroundStyle === 'video' && heroBackgroundImage ? `
+        <video class="hero-video" autoplay muted loop playsinline aria-hidden="true">
+          <source src="${escapeHtml(heroBackgroundImage)}" type="video/mp4">
+        </video>
+      ` : ''}
+      ${heroBackgroundStyle === 'particles' ? '<div class="hero-particles-canvas" aria-hidden="true"></div>' : ''}
+      <div class="container hero-content" data-four-d-card="true">
+        <span class="badge">${escapeHtml(heroEyebrow)}</span>
+        <h1>${escapeHtml(heroTitle).replace(new RegExp(`(${escapeHtml(heroHighlight)})`, 'i'), '<span class="hero-highlight">$1</span>')}</h1>
+        <p>${escapeHtml(heroSubtitle)}</p>
+        <p>${escapeHtml(heroBody)}</p>
+        <div class="hero-actions">
+          ${link(primaryCtaPage, primaryCtaLabel, 'button gold')}
+          ${link(secondaryCtaPage, secondaryCtaLabel, 'button secondary')}
+        </div>
+        ${homepageError ? `<p class="form-error" role="status">Published homepage content could not be loaded: ${escapeHtml(homepageError)}</p>` : ''}
+      </div>
+    </section>
+  `;
+  sectionsHtml.push(heroContent);
+
+  // Feature Highlights
+  if (visibleSections.includes('highlights')) {
+    sectionsHtml.push(renderHighlightsSection(featuredTiles, fourDEnabled, fourDIntensity));
+  }
+
+  // Statistics Section
+  if (visibleSections.includes('stats') && hp.stats_section_enabled !== false) {
+    sectionsHtml.push(renderStatsSection(stats, fourDEnabled, fourDIntensity));
+  }
+
+  // Testimonials Section
+  if (visibleSections.includes('testimonials') && hp.testimonials_section_enabled !== false) {
+    sectionsHtml.push(renderTestimonialsSection(testimonials, fourDEnabled, fourDIntensity));
+  }
+
+  // Executive Showcase Section
+  if (visibleSections.includes('executives') && hp.executive_showcase_enabled !== false) {
+    sectionsHtml.push(await renderExecutivesSection(supabase, hp, fourDEnabled, fourDIntensity));
+  }
+
+  // Featured Courses Section
+  if (visibleSections.includes('courses') && hp.featured_courses_section_enabled !== false) {
+    sectionsHtml.push(await renderCoursesSection(supabase, hp, fourDEnabled, fourDIntensity));
+  }
+
+  // Departments Section
+  if (visibleSections.includes('departments')) {
+    sectionsHtml.push(renderDepartmentsSection(fourDEnabled, fourDIntensity));
+  }
+
+  return buildHomepageReturn(publicHeader(), sectionsHtml, publicFooter());
+}
+
+function renderHighlightsSection(featuredTiles, fourDEnabled, fourDIntensity) {
   return `
-    ${publicHeader()}
+    <section class="section container highlights-section" data-four-d="${fourDEnabled}" data-intensity="${fourDIntensity}">
+      <div class="section-heading"><p class="eyebrow">One connected workspace</p><h2>Learning and campus life, together</h2></div>
+      <div class="grid four highlights-grid">
+        ${featuredTiles.map(tile => `
+          <article class="card highlight-card" data-four-d-card="true" style="--tile-icon: '${escapeHtml(tile.icon)}';">
+            <span class="tile-icon">${escapeHtml(tile.icon)}</span>
+            <h3>${escapeHtml(tile.title)}</h3>
+            <p>${escapeHtml(tile.description)}</p>
+          </article>
+        `).join('')}
+      </div>
+    </section>
+  `;
+}
+
+function renderStatsSection(stats, fourDEnabled, fourDIntensity) {
+  return `
+    <section class="section container stats-section" style="background: var(--navy); color: white;" data-four-d="${fourDEnabled}" data-intensity="${fourDIntensity}">
+      <div class="section-heading"><p class="eyebrow gold">Key Figures</p><h2 style="color: white;">Our impact in numbers</h2></div>
+      <div class="grid four stats-grid">
+        ${stats.map(stat => `
+          <article class="stat-card" data-four-d-card="true">
+            <span class="stat-icon" aria-hidden="true">${escapeHtml(stat.icon)}</span>
+            <div class="stat-label">${escapeHtml(stat.label)}</div>
+            <div class="stat-value">${escapeHtml(stat.value)}</div>
+          </article>
+        `).join('')}
+      </div>
+    </section>
+  `;
+}
+
+function renderTestimonialsSection(testimonials, fourDEnabled, fourDIntensity) {
+  return `
+    <section class="section container testimonials-section" data-four-d="${fourDEnabled}" data-intensity="${fourDIntensity}">
+      <div class="section-heading"><p class="eyebrow">Student voices</p><h2>What our community says</h2></div>
+      <div class="grid three testimonials-grid">
+        ${testimonials.map(t => `
+          <article class="card testimonial-card" data-four-d-card="true">
+            <blockquote class="testimonial-quote">"${escapeHtml(t.quote)}"</blockquote>
+            <footer class="testimonial-author">
+              ${t.avatar ? `<img class="testimonial-avatar" src="${escapeHtml(t.avatar)}" alt="" loading="lazy">` : '<div class="testimonial-avatar placeholder" aria-hidden="true">👤</div>'}
+              <div>
+                <cite class="testimonial-name">${escapeHtml(t.author)}</cite>
+                <p class="testimonial-role">${escapeHtml(t.role)}${t.department ? ` · ${escapeHtml(t.department)}` : ''}</p>
+              </div>
+            </footer>
+          </article>
+        `).join('')}
+      </div>
+    </section>
+  `;
+}
+
+async function renderExecutivesSection(supabase, hp, fourDEnabled, fourDIntensity) {
+  let executivesHtml = '<article class="card"><h3>No executive profiles published</h3><p>Verified leadership details will appear here after the Super Admin adds them.</p></article>';
+  if (supabase) {
+    try {
+      const { data: executives } = await supabase.from('public_executive_directory')
+        .select('id, title, holder_full_name, photo_path, duties, rank_order')
+        .order('rank_order', { ascending: true })
+        .limit(hp.executive_showcase_limit || 4);
+      if (executives && executives.length > 0) {
+        const layout = hp.executive_showcase_layout || 'grid';
+        const gridClass = layout === 'carousel' ? 'executives-carousel' : layout === 'list' ? 'executives-list' : 'executives-grid';
+        executivesHtml = executives.map(exec => {
+          const photo = exec.photo_path
+            ? supabase.storage.from('nacos-executive-photos').getPublicUrl(exec.photo_path).data.publicUrl
+            : '';
+          return `
+            <article class="card executive-showcase-card" data-four-d-card="true">
+              ${photo ? `<img class="executive-photo" src="${escapeHtml(photo)}" alt="Photo of ${escapeHtml(exec.holder_full_name)}" loading="lazy">` : '<div class="executive-photo executive-photo-empty" aria-hidden="true">NACOS</div>'}
+              <span class="badge">Rank ${Number(exec.rank_order)}</span>
+              <h3>${escapeHtml(exec.holder_full_name)}</h3>
+              <p class="executive-rank">${escapeHtml(exec.title)}</p>
+              ${exec.duties ? `<p>${escapeHtml(exec.duties)}</p>` : ''}
+            </article>
+          `;
+        }).join('');
+        executivesHtml = `<div class="${gridClass}">${executivesHtml}</div>`;
+      }
+    } catch (e) {
+      console.warn('Could not load executives for homepage:', e);
+    }
+  }
+  return `
+    <section class="section container executives-section" data-four-d="${fourDEnabled}" data-intensity="${fourDIntensity}">
+      <div class="section-heading"><p class="eyebrow">Leadership</p><h2>NACOS Executive Council</h2></div>
+      ${executivesHtml}
+      <div class="section-footer" style="margin-top: 16px; text-align: center;">
+        ${link('executives', 'View full directory →', 'back-link')}
+      </div>
+    </section>
+  `;
+}
+
+async function renderCoursesSection(supabase, hp, fourDEnabled, fourDIntensity) {
+  let coursesHtml = '<article class="card"><h3>No published courses yet</h3><p>Published Academy courses will appear here automatically.</p></article>';
+  if (supabase) {
+    try {
+      const { data: courses } = await supabase.from('academy_author_courses')
+        .select('slug, code, title, description, department, level')
+        .eq('status', 'published')
+        .order('created_at', { ascending: false })
+        .limit(hp.featured_courses_limit || 3);
+      if (courses && courses.length > 0) {
+        coursesHtml = courses.map(course => `
+          <article class="card course-card" data-four-d-card="true">
+            <div class="course-content">
+              <span class="course-code">${escapeHtml(course.code)}</span>
+              <h3>${escapeHtml(course.title)}</h3>
+              <p>${escapeHtml(course.description || 'No description available.')}</p>
+              <div class="course-meta">
+                <span class="course-dept">${escapeHtml(course.department)}</span>
+                <span class="course-level">${escapeHtml(course.level)}</span>
+              </div>
+            </div>
+          </article>
+        `).join('');
+      }
+    } catch (e) {
+      console.warn('Could not load featured courses:', e);
+    }
+  }
+  return `
+    <section class="section container courses-section" data-four-d="${fourDEnabled}" data-intensity="${fourDIntensity}">
+      <div class="section-heading"><p class="eyebrow">Academy</p><h2>Featured Courses</h2></div>
+      <div class="grid three courses-grid">${coursesHtml}</div>
+      <div class="section-footer" style="margin-top: 16px; text-align: center;">
+        ${link('academy', 'Browse all courses →', 'back-link')}
+      </div>
+    </section>
+  `;
+}
+
+function renderDepartmentsSection(fourDEnabled, fourDIntensity) {
+  return `
+    <section class="section container departments-section" data-four-d="${fourDEnabled}" data-intensity="${fourDIntensity}">
+      <div class="section-heading"><p class="eyebrow">Department communities</p><h2>Built for computing students</h2></div>
+      <div class="grid three">
+        ${[
+          ['12101', 'Computer Science', 'Programming, algorithms, databases, data and computing systems.'],
+          ['12106', 'Software Engineering', 'Software design, application development, testing and delivery.'],
+          ['12107', 'Cybersecurity', 'Networks, security awareness, defensive practice and digital forensics.'],
+        ].map(([code, name, description]) => `
+          <article class="card department-card" data-four-d-card="true">
+            <span class="department-code">DEPARTMENT CODE ${code}</span>
+            <h3>${name}</h3>
+            <p>${description}</p>
+          </article>
+        `).join('')}
+      </div>
+      ${link('departments', 'Explore departments →', 'back-link')}
+    </section>
+  `;
+}
+
+function buildHomepageReturn(header, sectionsHtml, footer) {
+  return `
+    ${header}
     <main>
-      <section class="hero">
-        <div class="container hero-content">
-          <span class="badge">NACOS UDUS student portal</span>
-          <h1>${escapeHtml(heroTitle)}</h1>
-          <p>${escapeHtml(heroSubtitle)}</p>
-          <p>${escapeHtml(heroBody)}</p>
-          <div class="hero-actions">${link('login', 'Student sign in', 'button gold')}${link('about', 'About NACOS Digital Campus', 'button secondary')}</div>
-          ${homepageError ? `<p class="form-error" role="status">Published homepage content could not be loaded: ${escapeHtml(homepageError)}</p>` : ''}
-        </div>
-      </section>
-      <section class="section container">
-        <div class="section-heading"><p class="eyebrow">One connected workspace</p><h2>Learning and campus life, together</h2></div>
-        <div class="grid four">${cards.map(([icon, title, description]) => `<article class="card"><span class="tile-icon">${icon}</span><h3>${title}</h3><p>${description}</p></article>`).join('')}</div>
-      </section>
-      <section class="section container">
-        <div class="section-heading"><p class="eyebrow">Department communities</p><h2>Built for computing students</h2></div>
-        <div class="grid three">
-          ${[
-            ['12101', 'Computer Science', 'Programming, algorithms, databases, data and computing systems.'],
-            ['12106', 'Software Engineering', 'Software design, application development, testing and delivery.'],
-            ['12107', 'Cybersecurity', 'Networks, security awareness, defensive practice and digital forensics.'],
-          ].map(([code, name, description]) => `<article class="card"><span class="department-code">DEPARTMENT CODE ${code}</span><h3>${name}</h3><p>${description}</p></article>`).join('')}
-        </div>
-        ${link('departments', 'Explore departments →', 'back-link')}
-      </section>
+      ${sectionsHtml.join('')}
     </main>
-    ${publicFooter()}`;
+    ${footer}
+  `;
 }
 
 async function executiveDirectoryPage() {
@@ -768,25 +1015,312 @@ async function executivePositionsPage(session) {
   `);
 }
 
+function renderHeroSectionEditor(hp) {
+  return `
+    <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px;">
+      <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">Hero Section</legend>
+      
+      <label>Eyebrow (small label above title)<input class="form-control" name="hero_eyebrow" maxlength="80" value="${escapeHtml(hp.hero_eyebrow || 'NACOS UDUS Digital Campus')}"></label>
+      
+      <label>Hero Highlight (colored word in title)<input class="form-control" name="hero_highlight" maxlength="40" value="${escapeHtml(hp.hero_highlight || 'Digital Campus')}"></label>
+      
+      <label>Main Title<input class="form-control" name="title" minlength="2" maxlength="140" value="${escapeHtml(hp.title || 'NACOS UDUS Digital Campus')}" required></label>
+      
+      <label>Subtitle / Introductory Line<input class="form-control" name="subtitle" maxlength="240" value="${escapeHtml(hp.subtitle || 'A mobile-friendly home for computing courses, student resources and association services at Usmanu Danfodiyo University, Sokoto.')}"></label>
+      
+      <label>Supporting Message<textarea class="form-control" name="body" rows="4" maxlength="1200">${escapeHtml(hp.body || 'Explore NACOS UDUS technology learning, student resources and association services.')}</textarea></label>
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
+        <label>Hero Animation
+          <select class="form-control" name="hero_animation">
+            <option value="none" ${hp.hero_animation === 'none' ? 'selected' : ''}>None</option>
+            <option value="float" ${hp.hero_animation === 'float' ? 'selected' : ''}>Float (gentle up/down)</option>
+            <option value="parallax" ${hp.hero_animation === 'parallax' ? 'selected' : ''}>Parallax Scroll</option>
+            <option value="particles" ${hp.hero_animation === 'particles' ? 'selected' : ''}>Particle Background</option>
+          </select>
+        </label>
+        
+        <label>Background Style
+          <select class="form-control" name="hero_background_style">
+            <option value="gradient" ${hp.hero_background_style === 'gradient' ? 'selected' : ''}>Gradient (default)</option>
+            <option value="image" ${hp.hero_background_style === 'image' ? 'selected' : ''}>Custom Image</option>
+            <option value="video" ${hp.hero_background_style === 'video' ? 'selected' : ''}>Video Background</option>
+            <option value="particles" ${hp.hero_background_style === 'particles' ? 'selected' : ''}>Animated Particles</option>
+          </select>
+        </label>
+      </div>
+
+      <label>Background Image/Video URL (for image/video backgrounds)<input class="form-control" name="hero_background_image" placeholder="https://example.com/image.jpg" value="${escapeHtml(hp.hero_background_image || '')}"></label>
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
+        <label>Primary CTA Label<input class="form-control" name="primary_cta_label" maxlength="40" value="${escapeHtml(hp.primary_cta_label || 'Student sign in')}"></label>
+        <label>Primary CTA Page
+          <select class="form-control" name="primary_cta_page">
+            <option value="login" ${hp.primary_cta_page === 'login' ? 'selected' : ''}>Login</option>
+            <option value="about" ${hp.primary_cta_page === 'about' ? 'selected' : ''}>About</option>
+            <option value="departments" ${hp.primary_cta_page === 'departments' ? 'selected' : ''}>Departments</option>
+            <option value="academy" ${hp.primary_cta_page === 'academy' ? 'selected' : ''}>Academy</option>
+            <option value="signup" ${hp.primary_cta_page === 'signup' ? 'selected' : ''}>Sign Up</option>
+          </select>
+        </label>
+        <label>Secondary CTA Label<input class="form-control" name="secondary_cta_label" maxlength="40" value="${escapeHtml(hp.secondary_cta_label || 'Explore the Academy')}"></label>
+        <label>Secondary CTA Page
+          <select class="form-control" name="secondary_cta_page">
+            <option value="login" ${hp.secondary_cta_page === 'login' ? 'selected' : ''}>Login</option>
+            <option value="about" ${hp.secondary_cta_page === 'about' ? 'selected' : ''}>About</option>
+            <option value="departments" ${hp.secondary_cta_page === 'departments' ? 'selected' : ''}>Departments</option>
+            <option value="academy" ${hp.secondary_cta_page === 'academy' ? 'selected' : ''}>Academy</option>
+            <option value="signup" ${hp.secondary_cta_page === 'signup' ? 'selected' : ''}>Sign Up</option>
+          </select>
+        </label>
+      </div>
+    </fieldset>
+  `;
+}
+
+function renderAnnouncementEditor(hp) {
+  return `
+    <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px;">
+      <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">Announcement Banner</legend>
+      <label>Announcement Notice (HTML allowed)<textarea class="form-control" name="announcement_notice" rows="3" maxlength="500" placeholder="e.g., <strong>Applications open!</strong> NACOS Academy 2026 cohort starts January 15.">${escapeHtml(hp.announcement_notice || '')}</textarea></label>
+      <p class="form-hint">Leave empty to hide. Supports basic HTML: &lt;strong&gt;, &lt;em&gt;, &lt;a href=\"...\"&gt;, &lt;br&gt;.</p>
+    </fieldset>
+  `;
+}
+
+function renderFeaturedTilesEditor(featuredTiles) {
+  return `
+    <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px;">
+      <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">Feature Highlights (4 Cards)</legend>
+      <p class="form-hint">These appear as the 4 icon cards. Max 4 cards.</p>
+      <div id="featured-tiles-list" style="display: grid; gap: 12px;">
+        ${featuredTiles.map((tile, index) => `
+          <div class="tile-editor" data-index="${index}" style="border: 1px solid var(--border); border-radius: 10px; padding: 16px; background: var(--surface);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+              <span style="font-weight: 700; color: var(--navy);">Card ${index + 1}</span>
+              <button type="button" class="button secondary compact-button remove-tile" style="min-height: 32px;" data-index="${index}">Remove</button>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+              <label>Icon (single char)<input class="form-control" name="tile_icon_${index}" maxlength="2" value="${escapeHtml(tile.icon || '')}" required style="text-align: center; font-size: 24px; font-weight: 900;"></label>
+              <label>Title<input class="form-control" name="tile_title_${index}" maxlength="50" value="${escapeHtml(tile.title || '')}" required></label>
+            </div>
+            <label style="margin-top: 8px;">Description<textarea class="form-control" name="tile_description_${index}" rows="2" maxlength="200" required>${escapeHtml(tile.description || '')}</textarea></label>
+          </div>
+        `).join('')}
+      </div>
+      <button type="button" class="button secondary" id="add-tile-btn" style="margin-top: 12px; max-width: 200px;" ${featuredTiles.length >= 4 ? 'disabled' : ''}>+ Add Feature Card</button>
+    </fieldset>
+  `;
+}
+
+function renderStatsEditor(stats, enabled) {
+  return `
+    <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px;">
+      <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 700;">
+          <input type="checkbox" name="stats_section_enabled" ${enabled ? 'checked' : ''} style="width: 18px; height: 18px; accent-color: var(--navy);"> Statistics Section
+        </label>
+      </legend>
+      <div id="stats-list" style="display: grid; gap: 12px; margin-top: 12px;">
+        ${stats.map((stat, index) => `
+          <div class="stat-editor" data-index="${index}" style="border: 1px solid var(--border); border-radius: 10px; padding: 16px; background: var(--surface);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+              <span style="font-weight: 700; color: var(--navy);">Stat ${index + 1}</span>
+              <button type="button" class="button secondary compact-button remove-stat" style="min-height: 32px;" data-index="${index}">Remove</button>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+              <label>Icon/Emoji<input class="form-control" name="stat_icon_${index}" maxlength="4" value="${escapeHtml(stat.icon || '')}" style="text-align: center; font-size: 24px;"></label>
+              <label>Label<input class="form-control" name="stat_label_${index}" maxlength="50" value="${escapeHtml(stat.label || '')}" required></label>
+              <label>Value<input class="form-control" name="stat_value_${index}" maxlength="30" value="${escapeHtml(stat.value || '')}" required></label>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+      <button type="button" class="button secondary" id="add-stat-btn" style="margin-top: 12px; max-width: 200px;">+ Add Statistic</button>
+    </fieldset>
+  `;
+}
+
+function renderTestimonialsEditor(testimonials, enabled) {
+  return `
+    <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px;">
+      <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 700;">
+          <input type="checkbox" name="testimonials_section_enabled" ${enabled ? 'checked' : ''} style="width: 18px; height: 18px; accent-color: var(--navy);"> Testimonials Section
+        </label>
+      </legend>
+      <div id="testimonials-list" style="display: grid; gap: 12px; margin-top: 12px;">
+        ${testimonials.map((testimonial, index) => `
+          <div class="testimonial-editor" data-index="${index}" style="border: 1px solid var(--border); border-radius: 10px; padding: 16px; background: var(--surface);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+              <span style="font-weight: 700; color: var(--navy);">Testimonial ${index + 1}</span>
+              <button type="button" class="button secondary compact-button remove-testimonial" style="min-height: 32px;" data-index="${index}">Remove</button>
+            </div>
+            <label>Quote<textarea class="form-control" name="testimonial_quote_${index}" rows="3" maxlength="500" required>${escapeHtml(testimonial.quote || '')}</textarea></label>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 12px;">
+              <label>Author Name<input class="form-control" name="testimonial_author_${index}" maxlength="80" value="${escapeHtml(testimonial.author || '')}" required></label>
+              <label>Role/Title<input class="form-control" name="testimonial_role_${index}" maxlength="80" value="${escapeHtml(testimonial.role || '')}"></label>
+              <label>Department
+                <select class="form-control" name="testimonial_department_${index}">
+                  <option value="">Select department</option>
+                  <option value="Computer Science" ${testimonial.department === 'Computer Science' ? 'selected' : ''}>Computer Science</option>
+                  <option value="Software Engineering" ${testimonial.department === 'Software Engineering' ? 'selected' : ''}>Software Engineering</option>
+                  <option value="Cybersecurity" ${testimonial.department === 'Cybersecurity' ? 'selected' : ''}>Cybersecurity</option>
+                  <option value="NACOS Executive" ${testimonial.department === 'NACOS Executive' ? 'selected' : ''}>NACOS Executive</option>
+                </select>
+              </label>
+              <label>Avatar URL (optional)<input class="form-control" name="testimonial_avatar_${index}" placeholder="https://example.com/avatar.jpg" value="${escapeHtml(testimonial.avatar || '')}"></label>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+      <button type="button" class="button secondary" id="add-testimonial-btn" style="margin-top: 12px; max-width: 200px;">+ Add Testimonial</button>
+    </fieldset>
+  `;
+}
+
+function renderExecutiveShowcaseEditor(hp) {
+  return `
+    <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px;">
+      <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 700;">
+          <input type="checkbox" name="executive_showcase_enabled" ${hp.executive_showcase_enabled ? 'checked' : ''} style="width: 18px; height: 18px; accent-color: var(--navy);"> Executive Showcase
+        </label>
+      </legend>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
+        <label>Number to Show
+          <select class="form-control" name="executive_showcase_limit">
+            ${[1,2,3,4,5,6,7,8,9,10,11,12].map(n => `<option value="${n}" ${hp.executive_showcase_limit === n ? 'selected' : ''}>${n}</option>`).join('')}
+          </select>
+        </label>
+        <label>Layout Style
+          <select class="form-control" name="executive_showcase_layout">
+            <option value="grid" ${hp.executive_showcase_layout === 'grid' ? 'selected' : ''}>Grid</option>
+            <option value="carousel" ${hp.executive_showcase_layout === 'carousel' ? 'selected' : ''}>Carousel/Slider</option>
+            <option value="list" ${hp.executive_showcase_layout === 'list' ? 'selected' : ''}>Vertical List</option>
+          </select>
+        </label>
+      </div>
+      <p class="form-hint">Executives are pulled automatically from the Executive Positions page. Only active positions with portraits will display.</p>
+    </fieldset>
+  `;
+}
+
+function renderFeaturedCoursesEditor(hp) {
+  return `
+    <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px;">
+      <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 700;">
+          <input type="checkbox" name="featured_courses_section_enabled" ${hp.featured_courses_section_enabled ? 'checked' : ''} style="width: 18px; height: 18px; accent-color: var(--navy);"> Featured Courses
+        </label>
+      </legend>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 16px;">
+        <label>Number of Courses
+          <select class="form-control" name="featured_courses_limit">
+            ${[1,2,3,4,5,6].map(n => `<option value="${n}" ${hp.featured_courses_limit === n ? 'selected' : ''}>${n}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <p class="form-hint">Shows the latest published Academy courses. Courses must be published in the Academy Course Builder to appear here.</p>
+    </fieldset>
+  `;
+}
+
+function renderFourDEditor(hp) {
+  return `
+    <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(135deg, var(--gold-surface), var(--surface));">
+      <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">✨ 4D Effects Configuration</legend>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
+        <label>
+          <input type="checkbox" name="four_d_enabled" ${hp.four_d_enabled !== false ? 'checked' : ''} style="width: 18px; height: 18px; accent-color: var(--navy);">
+          Enable 4D Effects (3D tilt, parallax, glow)
+        </label>
+        <label>Effect Intensity (1-15)
+          <input type="range" class="form-control" name="four_d_intensity" min="1" max="15" value="${hp.four_d_intensity || 5}" style="height: 8px;">
+          <span id="intensity-value" style="font-weight: 700; color: var(--gold-dark);">${hp.four_d_intensity || 5}</span>
+        </label>
+      </div>
+      <p class="form-hint">4D effects apply mouse-following 3D tilt to cards, hero elements, and interactive components. Respects <code>prefers-reduced-motion</code>.</p>
+    </fieldset>
+  `;
+}
+
 async function homepageEditorPage(session) {
   if (!session.capabilities.manageHomepage) {
     return portalLayout(session, 'feature', '<div class="card"><h1>Access restricted</h1><p>The Super Admin must designate an executive office to manage homepage content.</p></div>');
   }
   const { data: homepage, error } = await supabase.from('portal_content')
-    .select('id, title, subtitle, body, status')
+    .select('id, title, subtitle, body, status, hero_eyebrow, hero_highlight, hero_animation, hero_background_style, hero_background_image, primary_cta_label, primary_cta_page, secondary_cta_label, secondary_cta_page, announcement_notice, visible_sections, featured_tiles, stats_section_enabled, stats, testimonials_section_enabled, testimonials, executive_showcase_enabled, executive_showcase_limit, executive_showcase_layout, featured_courses_section_enabled, featured_courses_limit, four_d_enabled, four_d_intensity')
     .eq('content_type', 'page').eq('slug', 'home')
     .maybeSingle();
   if (error) throw error;
+
+  const hp = homepage || {};
+  const featuredTiles = hp.featured_tiles || [];
+  const stats = hp.stats || [];
+  const testimonials = hp.testimonials || [];
+  const visibleSections = hp.visible_sections || ['highlights', 'departments'];
+
+  const sectionOptions = [
+    ['hero', 'Hero Section'],
+    ['announcement', 'Announcement Banner'],
+    ['highlights', 'Feature Highlights'],
+    ['stats', 'Statistics'],
+    ['testimonials', 'Testimonials'],
+    ['executives', 'Executive Showcase'],
+    ['courses', 'Featured Courses'],
+    ['departments', 'Departments'],
+  ];
+
   return portalLayout(session, 'feature', `
     <section class="card">
-      <p class="eyebrow">Public website</p><h1 class="page-title">Homepage editor</h1>
-      <p class="intro">Edit the home page title, introduction and supporting message here. Published changes appear on the public homepage; no code changes are needed.</p>
-      <form class="form" data-form="save-homepage">
-        <input type="hidden" name="contentId" value="${escapeHtml(homepage?.id || '')}">
-        <label>Homepage title<input class="form-control" name="title" minlength="2" maxlength="140" value="${escapeHtml(homepage?.title || '')}" required></label>
-        <label>Introductory line<input class="form-control" name="subtitle" maxlength="240" value="${escapeHtml(homepage?.subtitle || '')}" required></label>
-        <label>Supporting message<textarea class="form-control" name="body" rows="5" maxlength="1200" required>${escapeHtml(homepage?.body || '')}</textarea></label>
-        <div data-form-message></div><button class="button" type="submit">Publish homepage changes</button>
+      <p class="eyebrow">Public website</p><h1 class="page-title">Homepage Editor</h1>
+      <p class="intro">Manage all homepage sections, content, and 4D effects. Changes publish immediately to the public homepage.</p>
+      
+      <form class="form" data-form="save-homepage" id="homepage-editor-form">
+        <input type="hidden" name="contentId" value="${escapeHtml(hp.id || '')}">
+        
+        <!-- Section Visibility -->
+        <fieldset style="margin-bottom: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 10px;">
+          <legend style="font-weight: 700; color: var(--navy); padding: 0 8px;">Section Visibility & Order</legend>
+          <div class="form-hint" style="margin-bottom: 12px;">Drag to reorder (Hero always first). Uncheck to hide sections.</div>
+          <div id="section-visibility-list" style="display: grid; gap: 8px;">
+            ${sectionOptions.map(([value, label], index) => `
+              <label style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: ${index === 0 ? 'var(--gold-surface)' : 'var(--surface)'}; border-radius: 8px; border: 1px solid ${index === 0 ? 'var(--gold-border)' : 'var(--border)'};">
+                <input type="checkbox" name="visible_sections" value="${value}" ${visibleSections.includes(value) ? 'checked' : ''} ${value === 'hero' ? 'disabled' : ''} style="width: 18px; height: 18px; accent-color: var(--navy);">
+                <span style="flex: 1; font-weight: 600; color: var(--ink);">${label}</span>
+                ${value !== 'hero' ? `<span class="drag-handle" style="color: var(--muted); cursor: grab;" title="Drag to reorder">⋮⋮</span>` : ''}
+              </label>
+            `).join('')}
+          </div>
+        </fieldset>
+
+        <!-- Hero Section -->
+        ${renderHeroSectionEditor(hp)}
+        
+        <!-- Announcement Banner -->
+        ${renderAnnouncementEditor(hp)}
+        
+        <!-- Feature Highlights -->
+        ${renderFeaturedTilesEditor(featuredTiles)}
+        
+        <!-- Statistics Section -->
+        ${renderStatsEditor(stats, hp.stats_section_enabled)}
+        
+        <!-- Testimonials Section -->
+        ${renderTestimonialsEditor(testimonials, hp.testimonials_section_enabled)}
+        
+        <!-- Executive Showcase Section -->
+        ${renderExecutiveShowcaseEditor(hp)}
+        
+        <!-- Featured Courses Section -->
+        ${renderFeaturedCoursesEditor(hp)}
+        
+        <!-- 4D Effects Configuration -->
+        ${renderFourDEditor(hp)}
+
+        <div data-form-message></div>
+        <button class="button gold" type="submit">💾 Publish Homepage Changes</button>
       </form>
     </section>
   `);
@@ -2578,6 +3112,60 @@ async function handleSaveHomepage(form) {
   const session = await loadPortalSession();
   if (!session.capabilities.manageHomepage) throw new Error('Only the Super Admin or designated homepage editor may publish changes.');
   const values = new FormData(form);
+  
+  // Parse visible sections (checkboxes with same name)
+  const visibleSections = [...form.querySelectorAll('input[name="visible_sections"]:checked')].map(el => el.value);
+  
+  // Parse featured tiles
+  const featuredTiles = [];
+  const tileIndices = new Set();
+  for (const [key, value] of values.entries()) {
+    const match = key.match(/^tile_(icon|title|description)_(\d+)$/);
+    if (match) tileIndices.add(match[2]);
+  }
+  for (const index of tileIndices) {
+    const icon = String(values.get(`tile_icon_${index}`) || '').trim();
+    const title = String(values.get(`tile_title_${index}`) || '').trim();
+    const description = String(values.get(`tile_description_${index}`) || '').trim();
+    if (icon && title && description) {
+      featuredTiles.push({ icon, title, description });
+    }
+  }
+  
+  // Parse stats
+  const stats = [];
+  const statIndices = new Set();
+  for (const [key, value] of values.entries()) {
+    const match = key.match(/^stat_(icon|label|value)_(\d+)$/);
+    if (match) statIndices.add(match[2]);
+  }
+  for (const index of statIndices) {
+    const icon = String(values.get(`stat_icon_${index}`) || '').trim();
+    const label = String(values.get(`stat_label_${index}`) || '').trim();
+    const value = String(values.get(`stat_value_${index}`) || '').trim();
+    if (label && value) {
+      stats.push({ icon, label, value });
+    }
+  }
+  
+  // Parse testimonials
+  const testimonials = [];
+  const testimonialIndices = new Set();
+  for (const [key, value] of values.entries()) {
+    const match = key.match(/^testimonial_(quote|author|role|department|avatar)_(\d+)$/);
+    if (match) testimonialIndices.add(match[2]);
+  }
+  for (const index of testimonialIndices) {
+    const quote = String(values.get(`testimonial_quote_${index}`) || '').trim();
+    const author = String(values.get(`testimonial_author_${index}`) || '').trim();
+    const role = String(values.get(`testimonial_role_${index}`) || '').trim();
+    const department = String(values.get(`testimonial_department_${index}`) || '').trim();
+    const avatar = String(values.get(`testimonial_avatar_${index}`) || '').trim();
+    if (quote && author) {
+      testimonials.push({ quote, author, role, department, avatar });
+    }
+  }
+
   const homepage = {
     content_type: 'page',
     slug: 'home',
@@ -2588,7 +3176,39 @@ async function handleSaveHomepage(form) {
     publish_at: null,
     updated_by: session.user.id,
     updated_at: new Date().toISOString(),
+    // Hero fields
+    hero_eyebrow: String(values.get('hero_eyebrow') || 'NACOS UDUS Digital Campus').trim(),
+    hero_highlight: String(values.get('hero_highlight') || 'Digital Campus').trim(),
+    hero_animation: String(values.get('hero_animation') || 'float'),
+    hero_background_style: String(values.get('hero_background_style') || 'gradient'),
+    hero_background_image: String(values.get('hero_background_image') || '').trim(),
+    primary_cta_label: String(values.get('primary_cta_label') || 'Student sign in').trim(),
+    primary_cta_page: String(values.get('primary_cta_page') || 'login'),
+    secondary_cta_label: String(values.get('secondary_cta_label') || 'Explore the Academy').trim(),
+    secondary_cta_page: String(values.get('secondary_cta_page') || 'login'),
+    announcement_notice: String(values.get('announcement_notice') || '').trim(),
+    visible_sections: visibleSections.length ? visibleSections : ['highlights', 'departments'],
+    featured_tiles: featuredTiles.length ? featuredTiles : null,
+    // New sections
+    stats_section_enabled: values.has('stats_section_enabled'),
+    stats: stats.length ? stats : null,
+    testimonials_section_enabled: values.has('testimonials_section_enabled'),
+    testimonials: testimonials.length ? testimonials : null,
+    executive_showcase_enabled: values.has('executive_showcase_enabled'),
+    executive_showcase_limit: Number(values.get('executive_showcase_limit') || 4),
+    executive_showcase_layout: String(values.get('executive_showcase_layout') || 'carousel'),
+    featured_courses_section_enabled: values.has('featured_courses_section_enabled'),
+    featured_courses_limit: Number(values.get('featured_courses_limit') || 3),
+    // 4D Effects
+    four_d_enabled: values.has('four_d_enabled'),
+    four_d_intensity: Number(values.get('four_d_intensity') || 5),
   };
+  
+  // Remove null values for optional fields to use database defaults
+  if (!homepage.featured_tiles) delete homepage.featured_tiles;
+  if (!homepage.stats) delete homepage.stats;
+  if (!homepage.testimonials) delete homepage.testimonials;
+
   const contentId = String(values.get('contentId') || '');
   const result = contentId
     ? await supabase.from('portal_content').update(homepage).eq('id', contentId).select('id').single()
@@ -4093,6 +4713,7 @@ async function render() {
   if (typeof html === 'string') {
     app.innerHTML = html;
     startCbtCountdown();
+    if (page === 'home') initHomepage4DEffects();
   }
 }
 
@@ -4422,6 +5043,102 @@ app.addEventListener('pointerleave', (event) => {
   card?.style.removeProperty('--glow-x');
   card?.style.removeProperty('--glow-y');
 });
+
+function initHomepage4DEffects() {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+  const fourDSections = document.querySelectorAll('[data-four-d="true"]');
+
+  fourDSections.forEach(section => {
+    const intensity = parseFloat(section.dataset.intensity || '5');
+    const cards = section.querySelectorAll('[data-four-d-card="true"]');
+    let sectionBounds = null;
+
+    section.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
+      if (!sectionBounds) sectionBounds = section.getBoundingClientRect();
+
+      const x = (e.clientX - sectionBounds.left) / sectionBounds.width;
+      const y = (e.clientY - sectionBounds.top) / sectionBounds.height;
+
+      cards.forEach((card, i) => {
+        const offset = (i - cards.length / 2) * 0.5;
+        const rotateY = ((x - 0.5) + offset) * intensity * 0.5;
+        const rotateX = (0.5 - y) * intensity * 0.5;
+        card.style.transform = `perspective(1000px) rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg) translateZ(0)`;
+        card.style.transition = 'transform 100ms ease-out';
+      });
+    });
+
+    section.addEventListener('pointerleave', () => {
+      cards.forEach(card => {
+        card.style.transform = '';
+        card.style.transition = 'transform 300ms ease-out';
+      });
+      sectionBounds = null;
+    });
+  });
+
+  // Hero float animation - read from data-animation attribute on hero section
+  const heroSection = document.querySelector('.hero[data-animation="float"]');
+  if (heroSection) {
+    const hero = heroSection.querySelector('.hero-content');
+    if (hero) {
+      let t = 0;
+      const animate = () => {
+        t += 0.01;
+        const y = Math.sin(t) * 8;
+        hero.style.transform = `translateY(${y}px)`;
+        requestAnimationFrame(animate);
+      };
+      animate();
+    }
+  }
+
+  // Particle background
+  const particleCanvas = document.querySelector('.hero-particles-canvas');
+  if (particleCanvas) {
+    const ctx = particleCanvas.getContext('2d');
+    const particles = [];
+    const particleCount = 50;
+
+    function resize() {
+      particleCanvas.width = particleCanvas.offsetWidth;
+      particleCanvas.height = particleCanvas.offsetHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    for (let i = 0; i < particleCount; i++) {
+      particles.push({
+        x: Math.random() * particleCanvas.width,
+        y: Math.random() * particleCanvas.height,
+        vx: (Math.random() - 0.5) * 0.5,
+        vy: (Math.random() - 0.5) * 0.5,
+        size: Math.random() * 2 + 1,
+        opacity: Math.random() * 0.5 + 0.1,
+      });
+    }
+
+    function animateParticles() {
+      ctx.clearRect(0, 0, particleCanvas.width, particleCanvas.height);
+      particles.forEach((p) => {
+        p.x += p.vx;
+        p.y += p.vy;
+        if (p.x < 0) p.x = particleCanvas.width;
+        if (p.x > particleCanvas.width) p.x = 0;
+        if (p.y < 0) p.y = particleCanvas.height;
+        if (p.y > particleCanvas.height) p.y = 0;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(226, 199, 124, ${p.opacity})`;
+        ctx.fill();
+      });
+      requestAnimationFrame(animateParticles);
+    }
+    animateParticles();
+  }
+}
 
 window.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
